@@ -1,0 +1,7 @@
+#!/bin/bash
+set -eu
+name=delegate-$DELEGATE_ID-$$
+clean(){ docker rm -f "$name" >/dev/null 2>&1 || true; }
+trap clean EXIT
+trap 'exit 130' TERM INT HUP
+docker run --name "$name" --rm --pull never --network none --read-only --cap-drop ALL --security-opt=no-new-privileges --pids-limit 128 --memory 2g --cpus 2 --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,nosuid,size=256m --mount "type=bind,src=$PWD/work,dst=/work" -w /work -e PYTHONDONTWRITEBYTECODE=1 -e HOME=/tmp --entrypoint /usr/bin/timeout "$DELEGATE_IMAGE" -k 3 120 /bin/bash -c "$1"

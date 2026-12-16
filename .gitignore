@@ -1,0 +1,22 @@
+# Personal connection settings, credentials and local runtimes
+client.json
+image
+.env
+.env.*
+*.pem
+*.key
+.venv/
+__pycache__/
+*.pyc
+.ruff_cache/
+
+# Local development fixtures, test sessions and exported work
+sample/
+*.patch
+*.log
+*.jsonl
+demo
+result
+controls.py
+profiles.py
+smoke.py
