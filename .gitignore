@@ -20,3 +20,9 @@ result
 controls.py
 profiles.py
 smoke.py
+jobs/
+runtime/
+client.tmp
+gateway.pem
+gateway.key
+token

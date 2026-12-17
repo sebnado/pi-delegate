@@ -1,4 +1,4 @@
-"""Windows Codex stdio MCP -> private SSH -> Pi."""
+"""Codex stdio MCP for local Pi workers or legacy SSH delegation."""
 
 import base64
 import json
@@ -22,6 +22,10 @@ def git(*args):
 
 def call(action, archive=b"", **data):
     req = dict(action=action, project=cfg["project"], **data)
+    if cfg.get("mode") == "local":
+        import local_agent
+
+        return local_agent.dispatch(cfg, req)
     cmd = [
         "ssh",
         "-T",
@@ -50,11 +54,27 @@ def call(action, archive=b"", **data):
     return obj
 
 
+if cfg.get("mode") == "local":
+
+    @mcp.tool()
+    def pi_health() -> dict:
+        """Check each configured inference route, without changing models or starting a job."""
+        from transport import probe
+
+        routes = []
+        for endpoint in cfg["endpoints"]:
+            try:
+                routes.append(probe(dict(cfg, endpoints=[endpoint])))
+            except (OSError, RuntimeError, ValueError) as exc:
+                routes.append(dict(endpoint=endpoint, error=str(exc)))
+        return dict(routes=routes)
+
+
 @mcp.tool()
 def pi_start(
     project: str, task: str, model: Literal["q5", "iq4", "flash"] = "q5"
 ) -> dict:
-    """Delegate to Pi on the GPU host. project must be the configured absolute repo root. Sends committed HEAD only and may switch idle GPU model. Review with pi_inspect and pi_patch. Never send secrets."""
+    """Delegate a task on committed HEAD of the registered absolute Git root. Local Pi has native shell access and sends model context to the GPU. Trusted tasks only. Review with pi_inspect and pi_patch."""
     if (
         Path(project).resolve() != repo
         or Path(git("rev-parse", "--show-toplevel").decode().strip()).resolve() != repo
@@ -65,7 +85,9 @@ def pi_start(
     base = git("rev-parse", "HEAD").decode().strip()
     if b"160000 commit " in git("ls-tree", "-r", base):
         raise ValueError("Submodules unsupported")
-    snapshot = git("archive", "--format=tar", base)
+    snapshot = (
+        b"" if cfg.get("mode") == "local" else git("archive", "--format=tar", base)
+    )
     if len(snapshot) > 256 * 1024**2:
         raise ValueError("Snapshot exceeds 256 MiB")
     return dict(
@@ -78,7 +100,7 @@ def pi_start(
 @mcp.tool()
 def pi_list() -> dict:
     """Show the registered project path and persistent jobs, including jobs from earlier Codex conversations."""
-    return dict(project=str(repo), jobs=call("list"))
+    return dict(project=str(repo), mode=cfg.get("mode", "ssh"), jobs=call("list"))
 
 
 @mcp.tool()

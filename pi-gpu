@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$(readlink -f "$0")")"
+config="$HOME/.config/pi-delegate/listen"
+name=pi-inference
+case ${1:-status} in
+ configure)
+  shift
+  if (( $# < 2 ));then echo "Usage: pi-gpu configure PORT IP [IP ...]" >&2;exit 2;fi
+  umask 077
+  mkdir -p "$(dirname "$config")"
+  printf '%s\n' "$@" > "$config"
+  exit;;
+ status) tmux list-panes -t "=$name" -F '#{session_name} #{pane_current_command}';exit;;
+ start|pair|run) ;;
+ *) echo 'Use configure, start, status or pair.'; exit 2;;
+esac
+mapfile -t routes < "$config"
+args=(--port "${routes[0]}")
+for ip in "${routes[@]:1}";do args+=(--bind "$ip");done
+case "$1" in
+ pair) exec python3 gateway.py --pair "${args[@]}";;
+ run) exec python3 gateway.py "${args[@]}";;
+ start)
+  if tmux has-session -t "=$name" 2>/dev/null;then echo 'Gateway session already exists.'; exit;fi
+  tmux new-session -d -s "$name" -c "$PWD" "$PWD/pi-gpu" run
+  sleep 1
+  tmux has-session -t "=$name" || { echo 'Gateway startup failed. Try pi-gpu run for details.';exit 1; };;
+esac

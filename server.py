@@ -3,13 +3,11 @@ import fcntl
 import json
 import os
 import pathlib
-import queue
 import re
 import shutil
 import subprocess as sp
 import sys
 import tarfile
-import threading
 import time
 import urllib.request as url
 import uuid
@@ -188,8 +186,7 @@ def health(port):
         return {}
 
 
-def choose(j):
-    model = read(j / "meta")["model"]
+def ensure_profile(model, j=None):
     port = 8080 if model == "flash" else 8081
     mid = {
         "flash": "qwen3.8-flash-next-unsloth-ud-q4_k_xl",
@@ -228,12 +225,18 @@ def choose(j):
             h = health(port)
         if h.get("model") != mid or h.get("max_context") != 262144:
             raise ValueError("Requested 256K profile unavailable")
-        save(j / "state", "running")
+        if j is not None:
+            save(j / "state", "running")
     key = (
         read(HOME / ".config/strata/launch-presets/flash-q4-lan.json")["api_key"]
         if port == 8080
         else (HOME / ".local/share/local-llm/qwen4/key").read_text().strip()
     )
+    return mid, port, key
+
+
+def choose(j):
+    mid, port, key = ensure_profile(read(j / "meta")["model"], j)
     provider = read(HOME / ".pi/agent/models.json")["providers"][
         "strata" if port == 8080 else "strata4"
     ]
@@ -246,7 +249,6 @@ def choose(j):
 def worker(j):
     os.chdir(j)
     proc = None
-    outcome = "failed"
     try:
         mid, key = choose(j)
         image = (
@@ -291,76 +293,9 @@ def worker(j):
             stderr=(j / "stderr").open("a"),
             text=True,
         )
-        events = queue.Queue()
+        from rpc_loop import pump
 
-        def reader():
-            for line in proc.stdout:
-                events.put(line)
-            events.put(None)
-
-        threading.Thread(target=reader, daemon=True).start()
-        event(j, "model", mid)
-        pending = set()
-        done = False
-        abort = False
-        failed = False
-        while True:
-            with lock(j / "send.lock"):
-                for p in sorted(j.glob("*.cmd")):
-                    cmd = read(p)
-                    pending.add(cmd["id"])
-                    done = False
-                    if cmd["type"] == "abort":
-                        abort = True
-                    proc.stdin.write(json.dumps(cmd) + "\n")
-                    proc.stdin.flush()
-                    p.unlink()
-                    event(j, "sent", cmd["id"] + " " + cmd.get("message", "abort"))
-                if done and not pending and events.empty():
-                    outcome = "cancelled" if abort else "failed" if failed else "done"
-                    save(j / "state", outcome)
-                    break
-            try:
-                line = events.get(timeout=0.2)
-            except queue.Empty:
-                continue
-            if line is None:
-                raise RuntimeError("Pi exited unexpectedly")
-            e = json.loads(line)
-            t = e.get("type")
-            if t == "response":
-                pending.discard(e.get("id"))
-                if not e.get("success"):
-                    raise RuntimeError(str(e.get("error")))
-                event(j, "accepted", e.get("id"))
-            if t == "agent_start":
-                done = False
-            if t == "agent_end":
-                done = True
-            if t == "tool_execution_start":
-                if e.get("toolName") == "report":
-                    event(j, "report", e.get("args", {}).get("message", ""))
-                else:
-                    event(j, "shell", e.get("args", {}).get("command", "")[:600])
-            if t == "tool_execution_end":
-                event(
-                    j,
-                    "result",
-                    str(e.get("result", {}).get("content", [{}])[0].get("text", ""))[
-                        -900:
-                    ],
-                )
-            if t == "message_end":
-                m = e["message"]
-                if m["role"] == "assistant":
-                    for c in m.get("content", []):
-                        if c.get("type") == "text":
-                            event(j, "assistant", c["text"])
-                    if m.get("stopReason") in ("error", "length", "aborted"):
-                        failed = True
-                        event(j, "error", m.get("errorMessage") or m["stopReason"])
-            if t == "extension_ui_request":
-                raise RuntimeError("Pi requested interactive UI")
+        pump(j, proc, mid, lock, read, save, event)
     except Exception as exc:
         event(j, "error", str(exc)[:500])
         save(j / "state", "failed")
