@@ -92,7 +92,7 @@ def check_managed_file(target, body, old_hash):
     current = target.read_bytes().replace(b"\r\n", b"\n")
     if current == body.replace(b"\r\n", b"\n"):
         return
-    if hashlib.sha256(current).hexdigest() != old_hash:
+    if hashlib.sha256(current).hexdigest() not in old_hash.split():
         raise SystemExit(f"Existing file differs at {target}. Back it up and move it first.")
 
 
@@ -117,11 +117,11 @@ def register_one(name, exe, script, home, claude):
         entry = data.get("mcpServers", {}).get("pi_delegate")
         skill = root / "skills/pi-delegate/SKILL.md"
         body = (SOURCE / "skills/pi-delegate/SKILL.md").read_bytes()
-        check_managed_file(skill, body, "b74d95069388c3cae9616892a27dfa16e79186dc720d7924cf844af680d39560")
+        check_managed_file(skill, body, "b74d95069388c3cae9616892a27dfa16e79186dc720d7924cf844af680d39560 a6c6fafde0ef239fb8e8c6fddd783f895c72382b966e83e2fc40f0f7ca862850")
         if name == "pi":
             ext = root / "extensions/pi-delegate-notify.ts"
             ext_body = (SOURCE / "notify.ts").read_bytes()
-            check_managed_file(ext, ext_body, "196ae1a67aa6369c5b968e5c26c1c55205b4f36b918c90b55b7dd6d03ad32db7")
+            check_managed_file(ext, ext_body, "196ae1a67aa6369c5b968e5c26c1c55205b4f36b918c90b55b7dd6d03ad32db7 5e053118e6c5cb3179d3b43e416fefb94d3e15fffca25b662e69d89c43892f78")
         if entry is None:
             sp.run([*command, "--", str(exe), str(script)], cwd=DEST, check=True, timeout=60)
             if name == "pi":

@@ -3,12 +3,22 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 const JOB_ID = /^[a-f0-9]{12}$/;
-const TERMINAL = new Set(["done", "failed", "cancelled", "interrupted", "needs_input", "blocked"]);
+const TERMINAL = new Set([
+  "done",
+  "failed",
+  "cancelled",
+  "interrupted",
+  "needs_input",
+  "blocked",
+]);
 const ACTIVE = new Set(["starting", "running", "queued", "waiting"]);
 const TOOL = /(?:^|__)pi_(start|inspect|wait|send|cancel)$/;
 
 function jobsRoot(): string {
-  return process.env.PI_DELEGATE_JOBS || path.join(os.homedir(), ".pi-delegate", "jobs");
+  return (
+    process.env.PI_DELEGATE_JOBS ||
+    path.join(os.homedir(), ".pi-delegate", "jobs")
+  );
 }
 
 function readJson(file: string): any {
@@ -60,7 +70,9 @@ function summarize(dir: string, state: string): string {
       try {
         const [, kind, text] = JSON.parse(line);
         if (["report", "attention", "error", "assistant"].includes(kind)) {
-          picks[kind] = String(text || "").trim().replace(/\s+/g, " ");
+          picks[kind] = String(text || "")
+            .trim()
+            .replace(/\s+/g, " ");
         }
       } catch {}
     }
@@ -96,7 +108,10 @@ function textOf(content: any): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
   return content
-    .filter((part: any) => part && part.type === "text" && typeof part.text === "string")
+    .filter(
+      (part: any) =>
+        part && part.type === "text" && typeof part.text === "string",
+    )
     .map((part: any) => part.text)
     .join("\n")
     .trim();
@@ -124,7 +139,8 @@ function sessionDigest(ctx: any): string {
   }
   const parts = [];
   if (lastUser) parts.push("User request:\n" + lastUser.slice(0, 1500));
-  if (lastAssistant) parts.push("Latest assistant note:\n" + lastAssistant.slice(0, 1500));
+  if (lastAssistant)
+    parts.push("Latest assistant note:\n" + lastAssistant.slice(0, 1500));
   return parts.join("\n\n").slice(0, 3000);
 }
 
@@ -134,11 +150,12 @@ const ASYNC_RULE =
   "Use the completion summary first. Fetch only missing details, and review pi_patch for edits.";
 
 const WAIT = /(?:^|__)pi_wait$/;
-const STATUS = /(?:^|__)pi_(inspect|list)$/;
+const STATUS = /^(?:(?:.*__)?pi_(inspect|list)|inspect_agent|list_agents)$/;
 
 function objects(result: any): any[] {
   const items: any[] = [];
-  const parts = typeof result === "string" ? [{ text: result }] : result?.content || [];
+  const parts =
+    typeof result === "string" ? [{ text: result }] : result?.content || [];
   if (!Array.isArray(parts)) return items;
   for (const part of parts) {
     if (typeof part?.text !== "string") continue;
@@ -147,7 +164,106 @@ function objects(result: any): any[] {
       items.push(...(Array.isArray(value?.jobs) ? value.jobs : [value]));
     } catch {}
   }
-  return items.filter(x => x && JOB_ID.test(x.job) && typeof x.state === "string");
+  return items.filter(
+    (x) => x && JOB_ID.test(x.job) && typeof x.state === "string",
+  );
+}
+
+const BRIDGE = "mcp__pi_delegate__pi_";
+const text = { type: "string" };
+const job = { type: "string", pattern: "^[a-f0-9]{12}$" };
+const priority = { type: "integer" };
+const aliases: Record<string, [string, string, Record<string, any>, string[]]> =
+  {
+    spawn_agent: [
+      "start",
+      "Start an isolated agent on committed HEAD of this project. Returns a durable job ID. Local edits are omitted. Default q5. Provide scope, checks and concise non-secret context. End your turn when only agents remain. Completion wakes you.",
+      {
+        task: text,
+        model: { ...text, enum: ["q5", "iq4", "flash"] },
+        context: text,
+        priority,
+        depends_on: { type: "array", items: job },
+      },
+      ["task"],
+    ],
+    send_message: [
+      "send",
+      "Steer an agent or resume its saved worktree and conversation. Use resume for a stopped agent. Results arrive automatically.",
+      {
+        job,
+        message: text,
+        mode: { ...text, enum: ["steer", "follow_up", "resume"] },
+        context: text,
+        priority,
+      },
+      ["job", "message"],
+    ],
+    cancel_agent: [
+      "cancel",
+      "Stop this agent and preserve its worktree.",
+      { job },
+      ["job"],
+    ],
+    list_agents: [
+      "list",
+      "List agents in this project on demand. Never poll.",
+      {},
+      [],
+    ],
+    inspect_agent: [
+      "inspect",
+      "Read missing details from an agent. Defaults to the five most recent events. Never poll.",
+      { job, cursor: { type: "integer" } },
+      ["job"],
+    ],
+    agent_patch: [
+      "patch",
+      "Review an agent's cumulative changes and applicability without applying.",
+      { job },
+      ["job"],
+    ],
+  };
+function registerAgents(pi: any) {
+  for (const [
+    name,
+    [action, description, properties, required],
+  ] of Object.entries(aliases)) {
+    const target = BRIDGE + action;
+    pi.registerTool({
+      name,
+      label: name,
+      description,
+      parameters: {
+        type: "object",
+        properties,
+        required,
+        additionalProperties: false,
+      },
+      reachesTools: () => [target],
+      prepareLoadout: () => ({ hiddenDeclarations: [target] }),
+      async execute(
+        _id: string,
+        args: any,
+        _signal: any,
+        _update: any,
+        ctx: any,
+      ) {
+        const input = { ...args, project: ctx.cwd };
+        if (action === "inspect") {
+          input.wait = 0;
+          input.cursor ??= -5;
+        }
+        // Preserve bridge permissions, schema checks, tool hooks and cancellation.
+        const outcome = await ctx.executeTool(target, input);
+        if (outcome.isError)
+          throw Error(
+            textOf(outcome.result.content) || "Pi Delegate unavailable",
+          );
+        return outcome.result;
+      },
+    });
+  }
 }
 
 export default function (pi: any) {
@@ -161,6 +277,26 @@ export default function (pi: any) {
   let ui: any;
   let lastStatus = "";
 
+  let registered = false;
+  pi.events?.on("pi-delegate:pending", (request: any) => {
+    request.jobs = [...pending];
+  });
+  pi.events?.on("pi-delegate:release", (request: any) => {
+    request.delivered = flush() === true;
+  });
+  pi.registerCommand?.("agents", {
+    description: "Show this session's agents without starting a model turn",
+    handler: async (_args: string, ctx: any) => {
+      const rows = [...dirs].map(([id, dir]) => {
+        const meta = readJson(path.join(dir, "meta"));
+        return [id, meta?.model, rawState(dir), meta?.repo]
+          .filter(Boolean)
+          .join("  ");
+      });
+      ctx.ui.notify(rows.join("\n") || "No agents in this session.", "info");
+    },
+  });
+
   function dirFor(id: string): string | null {
     const dir = dirs.get(id) || findJob(id);
     if (dir) dirs.set(id, dir);
@@ -168,10 +304,12 @@ export default function (pi: any) {
   }
 
   function status() {
-    const value = [...pending].map(id => {
-      const dir = dirFor(id);
-      return id.slice(0, 6) + " " + (dir ? rawState(dir) : "pending");
-    }).join(" · ");
+    const value = [...pending]
+      .map((id) => {
+        const dir = dirFor(id);
+        return id.slice(0, 6) + " " + (dir ? rawState(dir) : "pending");
+      })
+      .join(" · ");
     if (lastStatus === value) return;
     lastStatus = value;
     ui?.setStatus?.("pi-delegate", value ? "Workers: " + value : undefined);
@@ -182,7 +320,7 @@ export default function (pi: any) {
   function tools(dispatch: boolean) {
     if (!persistent || !pi.getActiveTools || !pi.setActiveTools) return;
     const active: string[] = pi.getActiveTools();
-    const next = active.filter(name => {
+    const next = active.filter((name) => {
       if (WAIT.test(name)) return false;
       if (dispatch && STATUS.test(name)) {
         hidden.add(name);
@@ -194,12 +332,15 @@ export default function (pi: any) {
       for (const name of hidden) if (!next.includes(name)) next.push(name);
       hidden.clear();
     }
-    if (active.length !== next.length || active.some((n, i) => next[i] !== n)) pi.setActiveTools(next);
+    if (active.length !== next.length || active.some((n, i) => next[i] !== n))
+      pi.setActiveTools(next);
   }
 
   function note(name: string, result: any) {
+    if (Object.hasOwn(aliases, name)) name = BRIDGE + aliases[name][0];
     if (!TOOL.test(name)) return;
     for (const item of objects(result)) {
+      dirFor(item.job);
       if (TERMINAL.has(item.state)) pending.delete(item.job);
       else if (ACTIVE.has(item.state)) pending.add(item.job);
     }
@@ -231,10 +372,17 @@ export default function (pi: any) {
     for (const id of pending) {
       if (watches.has(id)) continue;
       const dir = dirFor(id);
-      const warn = () => ui?.notify?.("Cannot watch worker " + id + ". Resume the session to reconnect.", "warning");
-      if (!dir) { warn(); continue; }
+      const warn = () =>
+        ui?.notify?.(
+          "Cannot watch worker " + id + ". Resume the session to reconnect.",
+          "warning",
+        );
+      if (!dir) {
+        warn();
+        continue;
+      }
       try {
-        const watcher = fs.watch(dir, {persistent:false}, (_, file) => {
+        const watcher = fs.watch(dir, { persistent: false }, (_, file) => {
           if (!file || file === "state") schedule();
         });
         watches.set(id, watcher);
@@ -245,7 +393,9 @@ export default function (pi: any) {
           warn();
           schedule();
         });
-      } catch { warn(); }
+      } catch {
+        warn();
+      }
     }
   }
 
@@ -253,13 +403,21 @@ export default function (pi: any) {
     if (!persistent || !pending.size) return;
     status();
     if (busy) return;
+    const gate = { paused: false };
+    pi.events?.emit("harness:goal-state", gate);
+    if (gate.paused) return;
     const notices: any[] = [];
     for (const id of pending) {
       const dir = dirFor(id);
       if (!dir) continue;
       const state = rawState(dir);
       if (!TERMINAL.has(state)) continue;
-      notices.push({ id, state, meta: readJson(path.join(dir, "meta")) || {}, detail: summarize(dir, state) });
+      notices.push({
+        id,
+        state,
+        meta: readJson(path.join(dir, "meta")) || {},
+        detail: summarize(dir, state),
+      });
     }
     if (!notices.length) return;
     for (const n of notices) pending.delete(n.id);
@@ -267,37 +425,63 @@ export default function (pi: any) {
       pi.sendMessage(
         {
           customType: "pi-delegate",
-          content: formatNotices(notices),
+          content: registered
+            ? formatNotices(notices).replace(
+                "Check pi_patch",
+                "Check agent_patch",
+              )
+            : formatNotices(notices),
           display: true,
-          details: { jobs: notices.map(n => ({job:n.id, state:n.state})) },
+          details: {
+            jobs: notices.map((n) => ({ job: n.id, state: n.state })),
+          },
         },
         { triggerTurn: true, deliverAs: "followUp" },
       );
     } catch {
       for (const n of notices) pending.add(n.id);
-      ui?.notify?.("Worker notification failed. Resume this session to retry.", "warning");
+      ui?.notify?.(
+        "Worker notification failed. Resume this session to retry.",
+        "warning",
+      );
     }
     syncWatches();
     status();
+    return notices.every((n) => !pending.has(n.id));
   }
 
-  pi.on("session_start", async (_event: any, ctx: any) => {
+  function restore(_event: any, ctx: any) {
     stop();
     persistent = ctx.mode !== "print" && ctx.mode !== "json";
     busy = ctx.isIdle ? !ctx.isIdle() : false;
-    pending.clear();
     dirs.clear();
     hidden.clear();
+    ui?.setStatus?.("pi-delegate", undefined);
     lastStatus = "";
     ui = ctx.mode === "tui" ? ctx.ui : undefined;
     if (!persistent) return;
+    if (
+      !registered &&
+      pi.registerTool &&
+      !process.argv.includes("--no-mcp") &&
+      ["rpc", "tui"].includes(ctx.mode)
+    ) {
+      registerAgents(pi);
+      registered = true;
+    }
     // Replay only actual delegate tool results and our receipts, in branch order.
     // An active result followed by no receipt must wake Pi even if it finished offline.
-    const entries = ctx.sessionManager?.getBranch?.() ?? ctx.sessionManager?.getEntries?.() ?? [];
+    const entries =
+      ctx.sessionManager?.getBranch?.() ??
+      ctx.sessionManager?.getEntries?.() ??
+      [];
     for (const entry of entries) {
       const m = entry.message;
       if (m?.role === "toolResult" && !m.isError) note(m.toolName || "", m);
-      if (entry.type === "custom_message" && entry.customType === "pi-delegate") {
+      if (
+        entry.type === "custom_message" &&
+        entry.customType === "pi-delegate"
+      ) {
         for (const item of entry.details?.jobs || []) {
           // Older versions could falsely mark a queued job interrupted after 15s.
           if (item.state === "interrupted" && pending.has(item.job)) {
@@ -311,20 +495,32 @@ export default function (pi: any) {
     tools(false);
     syncWatches();
     schedule();
-  });
+  }
+  pi.on("session_start", restore);
+  pi.on("session_tree", restore);
 
   pi.on("before_agent_start", async (event: any) => {
     if (!persistent) return;
     tools(false);
-    return { systemPrompt: event.systemPrompt + "\n" + ASYNC_RULE };
+    const rules = registered
+      ? ASYNC_RULE.replace("pi_start", "spawn_agent")
+          .replace("pi_send", "send_message")
+          .replace("pi_patch", "agent_patch")
+      : ASYNC_RULE;
+    return { systemPrompt: event.systemPrompt + "\n" + rules };
   });
 
   pi.on("tool_call", async (event: any, ctx: any) => {
     const name = String(event?.toolName || "");
     if (persistent && (WAIT.test(name) || hidden.has(name))) {
-      return {block:true, reason:"Worker notifications are armed. End this turn. Pi will resume automatically."};
+      return {
+        block: true,
+        reason:
+          "Worker notifications are armed. End this turn. Pi will resume automatically.",
+      };
     }
-    if (persistent && /(?:^|__)pi_inspect$/.test(name) && event.input) event.input.wait = 0;
+    if (persistent && /(?:^|__)pi_inspect$/.test(name) && event.input)
+      event.input.wait = 0;
     if (!/(?:^|__)pi_start$/.test(name)) return;
     if (!event.input || typeof event.input !== "object") return;
     if (event.input.context && String(event.input.context).trim()) return;
@@ -333,22 +529,41 @@ export default function (pi: any) {
   });
 
   pi.on("tool_result", async (event: any) => {
-    if (!persistent || event.isError || !/(?:^|__)pi_(start|send|inspect)$/.test(event.toolName)) return;
-    if (!objects(event).some(item => ACTIVE.has(item.state))) return;
+    if (
+      !persistent ||
+      event.isError ||
+      !/(?:^|__)pi_(start|send|inspect)$/.test(event.toolName)
+    )
+      return;
+    if (!objects(event).some((item) => ACTIVE.has(item.state))) return;
     tools(true);
-    return {content:[...event.content, {type:"text",text:"Notification armed. End your turn or continue independent work. No status checks needed."}]};
+    return {
+      content: [
+        ...event.content,
+        {
+          type: "text",
+          text: "Notification armed. End your turn or continue independent work. No status checks needed.",
+        },
+      ],
+    };
   });
 
   pi.on("tool_execution_end", async (event: any) => {
     if (!persistent || event?.isError) return;
-    if (!TOOL.test(event.toolName || "")) return;
+    if (
+      !TOOL.test(event.toolName || "") &&
+      !Object.hasOwn(aliases, event.toolName)
+    )
+      return;
     note(event.toolName, event.result);
     syncWatches();
     schedule();
     status();
   });
 
-  pi.on("agent_start", async () => { busy = true; });
+  pi.on("agent_start", async () => {
+    busy = true;
+  });
   pi.on("agent_settled", async () => {
     busy = false;
     flush();
