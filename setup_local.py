@@ -117,7 +117,7 @@ def register_one(name, exe, script, home, claude):
         entry = data.get("mcpServers", {}).get("pi_delegate")
         skill = root / "skills/pi-delegate/SKILL.md"
         body = (SOURCE / "skills/pi-delegate/SKILL.md").read_bytes()
-        check_managed_file(skill, body, "b74d95069388c3cae9616892a27dfa16e79186dc720d7924cf844af680d39560 a6c6fafde0ef239fb8e8c6fddd783f895c72382b966e83e2fc40f0f7ca862850")
+        check_managed_file(skill, body, "b74d95069388c3cae9616892a27dfa16e79186dc720d7924cf844af680d39560 a6c6fafde0ef239fb8e8c6fddd783f895c72382b966e83e2fc40f0f7ca862850 3b39eac9b213b352bb625e01349c6fe7e4cc39f3efd89f58ffcda24dcc007fa1")
         if name == "pi":
             ext = root / "extensions/pi-delegate-notify.ts"
             ext_body = (SOURCE / "notify.ts").read_bytes()

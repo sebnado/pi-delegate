@@ -17,6 +17,9 @@ from rpc_loop import pump
 from transport import probe, proxy
 
 ROOT = Path(__file__).resolve().parent
+# Only the launcher selects this mode. Never accept it from MCP arguments.
+# Consume it here so a scheduler cannot pass its own authority to a child.
+TRUSTED_LAUNCH = os.environ.pop("PI_HARNESS_TRUSTED_WORKERS", "") == "1"
 TERMINAL = ("done", "failed", "cancelled", "interrupted", "needs_input", "blocked")
 ACTIVE = ("starting", "running", "queued", "waiting")
 BAD_DEPENDENCY = ("failed", "cancelled", "interrupted", "needs_input", "blocked")
@@ -272,6 +275,10 @@ def schedule():
 
 def send(j, q):
     with lock(j / "send.lock"):
+        meta = read(j / "meta")
+        access = meta.get("access", "sandbox")
+        if access == "trusted" and not TRUSTED_LAUNCH and q["action"] != "cancel":
+            raise ValueError("Use pi --trusted to steer or resume this trusted worker.")
         st = state(j)
         active = st in ("starting", "running")
         action = q["action"]
@@ -299,7 +306,7 @@ def send(j, q):
         save(j / (str(time.time_ns()) + ".cmd"), cmd)
         if active:
             return dict(
-                job=j.name, request=cmd["id"], state=st, worktree=str(j / "work")
+                job=j.name, request=cmd["id"], state=st, worktree=str(j / "work"), access=access
             )
         if st in ("queued", "waiting", "blocked"):
             if "priority" in q:
@@ -316,7 +323,6 @@ def send(j, q):
                 job=j.name, request=cmd["id"], state=st, worktree=str(j / "work")
             )
         else:
-            meta = read(j / "meta")
             has_deps = bool(meta.get("depends_on"))
             new_state = "waiting" if has_deps else "queued"
             save(
@@ -336,6 +342,7 @@ def send(j, q):
             )
     schedule()
     result["state"] = state(j)
+    result["access"] = access
     return result
 
 
@@ -428,6 +435,7 @@ def dispatch(cfg, q):
                 project=cfg["project"],
                 repo=cfg["repo"],
                 depends_on=deps,
+                access="trusted" if TRUSTED_LAUNCH else "sandbox",
             ),
         )
         q = dict(q, instructions=worktree_instructions(j / "work"))
@@ -490,6 +498,34 @@ def dispatch(cfg, q):
                 raise ValueError("Patch too large, inspect worktree directly")
             return dict(base=base, patch=base64.b64encode(patch).decode())
     return send(j, q)
+
+
+def worker_options(meta, ext):
+    # Queue scheduling may happen in a different process. Only the original
+    # job's saved mode matters here. Jobs predating access modes stay in MXC.
+    if meta.get("access") == "trusted":
+        tools = []
+        policy = (
+            "You are a trusted worker with native read, write, edit and bash tools "
+            "and network access. Work in this detached worktree for patch review. "
+            f"The original checkout is {meta['repo']}. Use absolute paths to read "
+            "requested ignored or uncommitted inputs there. Limit changes and "
+            "downloads to the assigned task. Do not edit the original checkout "
+            "unless explicitly instructed."
+        )
+    else:
+        tools = ["--no-builtin-tools", "-e", str(ext)]
+        policy = (
+            "Work only inside this detached Git worktree. Use worktree-relative paths "
+            "for committed files, even if the task names the original checkout. Never modify the parent "
+            "checkout or install packages."
+        )
+    return [
+        "--no-approve", *tools, "--append-system-prompt",
+        policy + " Never access credentials, push or commit. Report important progress "
+        "with report. If you need a decision or are blocked, call report with "
+        "blocked=true and end your turn. Run relevant tests and summarize results.",
+    ]
 
 
 def worker(j):
@@ -564,9 +600,7 @@ def worker(j):
                         "delegate/" + mid,
                         "--thinking",
                         "high",
-                        "--no-approve", "--no-builtin-tools", "-e", str(ext),
-                        "--append-system-prompt",
-                        "Work only inside this detached Git worktree. Never modify the parent checkout, access credentials, push, commit, or install packages. Report important progress with report. If you need a decision or are blocked, call report with blocked=true and end your turn. Run relevant tests and summarize results.",
+                        *worker_options(meta, ext),
                     ],
                     env=env,
                     cwd=j / "work",

@@ -85,7 +85,7 @@ Use an actual listening port or a TCP port mapping. TLS-terminating proxies with
 - `pi_patch` exports a cumulative patch from the original commit and checks it against your main checkout. It uses a separate Git index. Review the full file including new files and run tests before integrating. No automatic merge. Patches above 16 MiB require direct worktree review.
 - Jobs, transcripts and worktrees persist in `~/.pi-delegate/jobs`. A detached worker can continue while the PC is awake. After shutdown, inspect and resume interrupted jobs. Remove finished worktrees with `git worktree remove` only once changes are safe.
 
-**Trust boundary.** Windows worker tools run in MXC with workspace access and shell networking disabled. These restrictions apply even when the parent starts with `pi --trusted` or `pi --network`. Trusted host services include the bridge, Git, model connections and the configured approval reviewer. Use trusted projects and keep secrets out of prompts.
+**Trust boundary.** Default and --network harness launches create sandboxed Windows workers with MXC and shell networking disabled. Explicit pi --trusted launches create new local workers with native Pi file and bash tools and full user network access. Only use trusted mode with trusted projects and tasks. Jobs retain their access mode across queueing and resume. Older jobs stay sandboxed. Only a trusted launcher may steer or resume a trusted job. For ignored inputs supply the absolute original path. Keep edits in the worker worktree for patch review. Changes elsewhere are outside the patch. Trusted host services include the bridge, Git, model connections and the configured approval reviewer. Use trusted projects and keep secrets out of prompts.
 
 ## Linux gateway
 

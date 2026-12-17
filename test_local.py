@@ -38,6 +38,34 @@ class Connection:
 
 
 class TestLocal(unittest.TestCase):
+    def test_worker_access_is_fixed_at_dispatch(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(local_agent, "ROOT", Path(d)):
+            cfg = dict(project="example", repo=str(Path(d) / "parent repo"))
+            with patch.object(local_agent, "probe"), patch.object(local_agent, "git"), patch.object(local_agent, "schedule"):
+                for trusted in (False, True):
+                    expected = "trusted" if trusted else "sandbox"
+                    with patch.object(local_agent, "TRUSTED_LAUNCH", trusted):
+                        result = local_agent.dispatch(cfg, dict(
+                            action="start", base="HEAD", model="q5", message="work",
+                            access="sandbox" if trusted else "trusted",
+                        ))
+                    self.assertEqual(result["access"], expected)
+                    job = Path(result["worktree"]).parent
+                    meta = local_agent.read(job / "meta")
+                    with patch.object(local_agent, "TRUSTED_LAUNCH", not trusted):
+                        args = local_agent.worker_options(meta, "sandbox.ts")
+                        self.assertEqual("--no-builtin-tools" in args, not trusted)
+                        self.assertEqual("sandbox.ts" in args, not trusted)
+                        if trusted:
+                            self.assertIn(cfg["repo"], args[-1])
+                            for action in ("steer", "resume", "follow_up"):
+                                with self.assertRaisesRegex(ValueError, "pi --trusted"):
+                                    local_agent.send(job, dict(action=action, message="work"))
+                        else:
+                            reply = local_agent.send(job, dict(action="resume", message="work"))
+                            self.assertEqual(reply["access"], "sandbox")
+            self.assertIn("--no-builtin-tools", local_agent.worker_options({}, "sandbox.ts"))
+
     @patch("transport.http.client.HTTPSConnection", Connection)
     def test_route_order(self):
         cfg = dict(
