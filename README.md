@@ -1,6 +1,6 @@
 # Pi Delegate
 
-Codex delegates a task to Pi running on the same computer as your project. Pi edits a detached local Git worktree, runs your native tools and reports progress to Codex. Only inference requests cross the network. A Linux Strata gateway selects Q5, IQ4 or Flash Next. Windows needs neither SSH nor Docker.
+Codex, standalone Pi or Claude Code delegates a task to Pi running on the same computer as your project. Pi edits a detached local Git worktree, runs your native tools and reports progress to the orchestrator. Only inference requests cross the network. A Linux Strata gateway selects Q5, IQ4 or Flash Next. Windows needs neither SSH nor Docker.
 
 ## Windows quick start
 
@@ -23,11 +23,41 @@ py -3 "$bridge\setup_local.py"
 py -3 "$bridge\setup_local.py" --check
 ```
 
-If the bridge is already cloned, use `git -C $bridge pull --ff-only` in place of the clone command. Paste the setup code only into the hidden installer prompt. It installs Pi 1.5.0 privately under `~/.pi-delegate/runtime`, prepares a Python environment, configures the provider and tools automatically, and registers the local stdio MCP server in the user's Codex configuration. No global Pi configuration is changed. The installer backs up an existing config.toml before adding a new entry. The connection settings and token are stored in `~/.pi-delegate/client.json`. Keep this file private.
+If the bridge is already cloned, use `git -C $bridge pull --ff-only` in place of the clone command. Paste the setup code only into the hidden installer prompt. It installs Pi 1.5.0 privately under `~/.pi-delegate/runtime`, prepares a Python environment, configures the provider and tools automatically, and registers the local stdio MCP server in the user's Codex configuration. Detected interactive clients also receive the user-level tools described below. The installer backs up an existing config.toml before adding a new entry. The connection settings and token are stored in `~/.pi-delegate/client.json`. Keep this file private.
 
 Quit the Codex app completely, reopen the local project and try this prompt.
 
 > Use the absolute path of the current Git checkout as project for pi_list and pi_start. Check pi_health. Verify local mode and a working route. Use pi_start with iq4 for a read-only task to identify this project's test command. Poll pi_inspect with the returned cursor and wait=30 until done. Check pi_patch for unexpected edits. Summarize the result without applying anything.
+
+## Standalone Pi and Claude Code
+
+Install the interactive clients you want, skipping any already installed. Reopen PowerShell after installation.
+
+```powershell
+npm.cmd install -g --ignore-scripts @earendil-works/pi-coding-agent
+winget install -e --id Anthropic.ClaudeCode
+```
+
+For an existing native setup with the latest bridge installed, attach clients without downloading the worker runtime again or entering a pairing code.
+
+```powershell
+Set-Location "$HOME\pi-delegate"
+git pull --ff-only
+py -3 .\setup_local.py --register-only --clients codex pi claude
+pi.cmd mcp list
+claude mcp get pi_delegate
+```
+
+Use the full setup without `--register-only` to install or update the bridge itself. By default setup registers Codex and any Pi or Claude Code CLI detected on PATH. Use `--clients` to limit registration. Omitting a client leaves its existing configuration alone. This targets Claude Code, not the separate Claude Desktop configuration.
+
+Restart clients. From a trusted project run `pi.cmd`, use `/login openrouter` and `/model` to select a tool-capable model such as DeepSeek. Or start `claude` and sign in. Cloud providers can receive the prompts, worker output and code you share. Keep API keys out of prompts. The local worker runtime stays separate and has MCP disabled.
+
+The installer adds a user skill for Pi and Claude Code. Try either command in the respective client.
+
+- Pi — `/skill:pi-delegate Ask IQ4 to identify the test command without editing files. Verify its answer and check the patch.`
+- Claude Code — `/pi-delegate List this project's workers and inspect the latest result without starting another job.`
+
+Workers default to Q5. Jobs and worktrees are shared by all clients on this Windows account. Conversations are separate. Coordinate supervision to avoid duplicate work. To disconnect use `pi.cmd mcp remove pi_delegate` or `claude mcp remove pi_delegate --scope user`, then remove the corresponding `skills/pi-delegate` directory under the client configuration directory if no longer needed.
 
 ## Connectivity
 
@@ -44,7 +74,7 @@ Use an actual listening port or a TCP port mapping. TLS-terminating proxies with
 - `pi_list` lists saved jobs across all local repositories. Pass an absolute project path to filter by checkout. `pi_health` probes routes without switching models.
 - `pi_start` takes project, task and model (`q5`, `iq4`, `flash`). Pass an absolute path to the current trusted Git checkout or one of its subdirectories. The bridge resolves the root independently for each request. Q5 is the default. Jobs use native 256K context, up to 32K output and high thinking. A new worktree starts at HEAD. Uncommitted files and untracked dependencies are omitted. No repository upload occurs. Model prompts, file excerpts and tool outputs can contain source and private data.
 - Jobs stay bound to the original checkout by ID. Pass the optional `project` argument on subsequent calls to reject a mismatched job ID. Each repository has its own job directory. The legacy SSH mode still uses its registered project.
-- `pi_inspect` reads events, shell activity, assistant replies, reports and state. Pass the returned cursor and wait up to 40 seconds. Use cursor -5 for recent entries. Read through total even if the job is done. Codex must poll. A worker cannot wake an idle conversation.
+- `pi_inspect` reads events, shell activity, assistant replies, reports and state. Pass the returned cursor and wait up to 40 seconds. Use cursor -5 for recent entries. Read through total even if the job is done. The orchestrator must poll. A worker cannot wake an idle conversation.
 - `pi_send` supports steer after the current step, follow_up after the turn, and resume with persisted history and files. `pi_cancel` requests an abort. Model loading and long commands can delay cancellation.
 - `pi_patch` exports a cumulative patch from the original commit and checks it against your main checkout. It uses a separate Git index. Review the full file including new files and run tests before integrating. No automatic merge. Patches above 16 MiB require direct worktree review.
 - Jobs, transcripts and worktrees persist in `~/.pi-delegate/jobs`. A detached worker can continue while the PC is awake. After shutdown, inspect and resume interrupted jobs. Remove finished worktrees with `git worktree remove` only once changes are safe.

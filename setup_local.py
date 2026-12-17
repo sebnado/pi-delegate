@@ -1,4 +1,4 @@
-"""Install the native client, a private Pi runtime and Codex MCP registration."""
+"""Install the native client, a private Pi runtime and MCP tools for Codex, Pi and Claude Code."""
 
 import argparse
 import base64
@@ -32,6 +32,50 @@ def validate(cfg):
     return probe(cfg)
 
 
+def register_clients(exe, clients):
+    script = DEST / "client.py"
+    home = Path.home()
+    claude = shutil.which("claude")
+    if clients is None:
+        clients = ["codex"]
+        if shutil.which("pi"):
+            clients.append("pi")
+        if claude:
+            clients.append("claude")
+    if "claude" in clients and not claude:
+        raise SystemExit("Install Claude Code and reopen the terminal, or omit claude.")
+    for name in dict.fromkeys(clients):
+        if name == "codex":
+            conf = Path(os.getenv("CODEX_HOME", home / ".codex")) / "config.toml"
+            register(conf, exe, script)
+        else:
+            if name == "pi":
+                root = Path(os.getenv("PI_CODING_AGENT_DIR", home / ".pi/agent"))
+                conf = root / "mcp.json"
+                cli = DEST / "runtime/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
+                command = [shutil.which("node") or "node", str(cli), "mcp", "add",
+                           "pi_delegate", "--exposure", "direct"]
+            else:
+                root = Path(os.getenv("CLAUDE_CONFIG_DIR", home / ".claude"))
+                conf = (root if "CLAUDE_CONFIG_DIR" in os.environ else home) / ".claude.json"
+                command = [claude, "mcp", "add", "--scope", "user", "pi_delegate"]
+            data = json.loads(conf.read_text(encoding="utf-8-sig")) if conf.exists() else {}
+            entry = data.get("mcpServers", {}).get("pi_delegate")
+            skill = root / "skills/pi-delegate/SKILL.md"
+            body = (SOURCE / "skills/pi-delegate/SKILL.md").read_bytes()
+            if skill.exists() and skill.read_bytes() != body:
+                raise SystemExit(f"Existing skill differs at {skill}. Back it up and move it first.")
+            if entry is None:
+                sp.run([*command, "--", str(exe), str(script)], cwd=DEST, check=True, timeout=60)
+            elif entry.get("command") != str(exe) or entry.get("args") != [str(script)]:
+                raise SystemExit(f"Different pi_delegate entry in {conf}. Left it unchanged.")
+            skill.parent.mkdir(parents=True, exist_ok=True)
+            if not skill.exists():
+                skill.write_bytes(body)
+        print(f"Registered pi_delegate globally for {name} in {conf}")
+    print("Restart selected clients completely, then ask each to call pi_health.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -50,12 +94,27 @@ def main():
         action="store_true",
         help="Check the installed MCP client and each saved route",
     )
+    parser.add_argument(
+        "--clients", nargs="+", choices=["codex", "pi", "claude"],
+        help="Register selected clients (default Codex plus detected Pi and Claude Code)",
+    )
+    parser.add_argument(
+        "--register-only", action="store_true",
+        help="Attach clients to an existing native installation without downloading or pairing",
+    )
     args = parser.parse_args()
+    if args.register_only and (args.check or args.pair or args.endpoint):
+        parser.error("--register-only cannot be combined with --check, --pair or --endpoint")
     os.umask(0o077)
     config = DEST / "client.json"
     old = json.loads(config.read_text(encoding="utf-8-sig")) if config.exists() else {}
     env = DEST / "venv"
     exe = env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    if args.register_only:
+        if old.get("mode") != "local" or not exe.exists() or not (DEST / "client.py").is_file():
+            raise SystemExit("Run setup first")
+        register_clients(exe, args.clients)
+        return
     if args.check:
         if old.get("mode") != "local":
             raise SystemExit("Run setup first")
@@ -189,10 +248,7 @@ def main():
         cwd=DEST,
         check=True,
     )
-    conf = Path(os.getenv("CODEX_HOME", Path.home() / ".codex")) / "config.toml"
-    register(conf, exe, DEST / "client.py")
-    print("Registered pi_delegate globally in", conf)
-    print("Restart Codex completely, then ask it to call pi_health.")
+    register_clients(exe, args.clients)
 
 
 if __name__ == "__main__":
