@@ -1,6 +1,7 @@
 """Local job controller. A separate process owns each Pi RPC session."""
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -60,6 +61,57 @@ def git(repo, *args, **kwargs):
     return sp.check_output(["git", "-C", str(repo), *args], stderr=sp.PIPE, **kwargs)
 
 
+def project_config(cfg, project):
+    """Resolve one request without changing the shared MCP configuration."""
+    path = Path(project)
+    if not path.is_absolute():
+        raise ValueError("Pass an absolute path in the current Git project")
+    try:
+        repo = Path(
+            git(path.resolve(strict=True), "rev-parse", "--show-toplevel")
+            .decode()
+            .strip()
+        ).resolve()
+    except (OSError, sp.CalledProcessError) as exc:
+        raise ValueError("Choose a local Git working directory") from exc
+    if repo == ROOT or repo in ROOT.parents or ROOT in repo.parents:
+        raise ValueError("Use the original checkout outside the Pi installation")
+    key = hashlib.sha256(str(repo).encode()).hexdigest()[:24]
+    return dict(cfg, repo=str(repo), project=key)
+
+
+def find_job(job, project=None):
+    if not re.fullmatch("[0-9a-f]{12}", job):
+        raise ValueError("Invalid job")
+    paths = list((ROOT / "jobs").glob(f"*/{job}/meta"))
+    if len(paths) != 1:
+        raise ValueError("Unknown or ambiguous job ID")
+    meta = read(paths[0])
+    if not meta.get("repo") or meta["project"] != paths[0].parent.parent.name:
+        raise ValueError(
+            "Missing job origin. Run setup again to upgrade legacy sessions."
+        )
+    if project is not None and Path(meta["repo"]) != Path(
+        project_config({}, project)["repo"]
+    ):
+        raise ValueError("This job belongs to a different project")
+    return meta
+
+
+def validate_worktree(j, meta):
+    def common(directory):
+        return Path(
+            git(directory, "rev-parse", "--path-format=absolute", "--git-common-dir")
+            .decode()
+            .strip()
+        ).resolve()
+
+    if not (j / "work" / ".git").is_file() or common(j / "work") != common(
+        meta["repo"]
+    ):
+        raise ValueError("Job worktree does not match its original repository")
+
+
 def send(j, q):
     with lock(j / "send.lock"):
         active = state(j) in ("running", "starting")
@@ -99,6 +151,11 @@ def send(j, q):
 
 
 def dispatch(cfg, q):
+    if q["action"] == "list" and not cfg.get("project"):
+        return [
+            dict(job=p.parent.name, **read(p), state=state(p.parent))
+            for p in (ROOT / "jobs").glob("*/*/meta")
+        ]
     folder = ROOT / "jobs" / cfg["project"]
     folder.mkdir(parents=True, exist_ok=True)
     action = q["action"]
@@ -112,13 +169,26 @@ def dispatch(cfg, q):
         j = folder / uuid.uuid4().hex[:12]
         j.mkdir()
         git(cfg["repo"], "worktree", "add", "--detach", str(j / "work"), q["base"])
-        save(j / "meta", dict(model=q["model"], base=q["base"], project=cfg["project"]))
+        save(
+            j / "meta",
+            dict(
+                model=q["model"],
+                base=q["base"],
+                project=cfg["project"],
+                repo=cfg["repo"],
+            ),
+        )
         return send(j, q)
     if not re.fullmatch("[0-9a-f]{12}", q["job"]):
         raise ValueError("Invalid job")
     j = folder / q["job"]
     if not (j / "meta").is_file():
         raise ValueError("Unknown job for this project")
+    meta = read(j / "meta")
+    if meta["project"] != cfg["project"] or Path(meta["repo"]) != Path(cfg["repo"]):
+        raise ValueError("Job belongs to a different project")
+    if action not in ("inspect", "cancel"):
+        validate_worktree(j, meta)
     if action == "inspect":
         end = time.monotonic() + min(40, q.get("wait", 0))
         while True:
@@ -173,8 +243,7 @@ def worker(j):
             cfg = read(ROOT / "client.json")
             meta = read(j / "meta")
             mid = meta["model"]
-            if cfg["project"] != meta["project"]:
-                raise ValueError("Project changed. Re-register the original project.")
+            validate_worktree(j, meta)
             save(j / "state", "running")
             with proxy(cfg, lambda ep: event(j, "route", ep)) as (base, key):
                 provider = dict(

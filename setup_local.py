@@ -3,7 +3,6 @@
 import argparse
 import base64
 import getpass
-import hashlib
 import json
 import os
 import shutil
@@ -35,7 +34,9 @@ def validate(cfg):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--project", type=Path, default=Path.cwd())
+    parser.add_argument(
+        "--project", help=argparse.SUPPRESS
+    )  # legacy option, never pins a checkout
     parser.add_argument(
         "--endpoint",
         action="append",
@@ -66,15 +67,12 @@ def main():
         if not ok:
             raise SystemExit(1)
         return
-    repo = args.project.resolve()
-    if (
-        Path(run("git", "-C", str(repo), "rev-parse", "--show-toplevel")).resolve()
-        != repo
-    ):
-        raise SystemExit("Choose a Git root")
-    run("git", "-C", str(repo), "rev-parse", "HEAD")
-    if repo == DEST or repo in DEST.parents:
-        raise SystemExit("Choose a project outside the client install directory")
+    if args.project:
+        print(
+            "--project is no longer needed. Pi Delegate works across local Git projects."
+        )
+    if not shutil.which("git"):
+        raise SystemExit("Install Git and reopen your terminal")
     node = shutil.which("node")
     npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
     if (
@@ -106,7 +104,7 @@ def main():
                 "Invalid code. Copy only the private setup code."
             ) from None
     else:
-        cfg = old
+        cfg = {k: old[k] for k in ("token", "pin", "endpoints")}
     if args.endpoint:
         cfg["endpoints"] = args.endpoint
     print("GPU connection:", validate(cfg))
@@ -156,9 +154,17 @@ def main():
         node=node,
         pi=str(pi),
         bash=bash,
-        repo=str(repo),
-        project=hashlib.sha256(str(repo).encode()).hexdigest()[:24],
     )
+    # Older sessions stored the repository only in client.json.
+    if old.get("mode") == "local" and old.get("repo") and old.get("project"):
+        for path in (DEST / "jobs" / old["project"]).glob("*/meta"):
+            meta = json.loads(path.read_text(encoding="utf-8"))
+            if "repo" not in meta:
+                pending = path.with_suffix(".upgrade")
+                pending.write_text(
+                    json.dumps(dict(meta, repo=old["repo"])), encoding="utf-8"
+                )
+                pending.replace(path)
     tmp = DEST / "client.tmp"
     tmp.write_text(json.dumps(cfg), encoding="utf-8")
     tmp.replace(config)
@@ -166,15 +172,15 @@ def main():
         [
             str(exe),
             "-c",
-            'import client,local_agent; print(client.pi_list()["project"])',
+            'import client,local_agent; print(client.pi_list()["mode"])',
         ],
         cwd=DEST,
         check=True,
     )
     conf = Path(os.getenv("CODEX_HOME", Path.home() / ".codex")) / "config.toml"
     register(conf, exe, DEST / "client.py")
-    print("Registered pi_delegate in", conf, "for", repo)
-    print("Restart Codex completely, then ask it to call pi_list.")
+    print("Registered pi_delegate globally in", conf)
+    print("Restart Codex completely, then ask it to call pi_health.")
 
 
 if __name__ == "__main__":

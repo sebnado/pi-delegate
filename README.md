@@ -14,12 +14,12 @@ winget install -e --id OpenJS.NodeJS.LTS
 
 On the configured GPU host, run `pi-gpu pair` from a private terminal. The output contains a reusable access token. Protect it like a password. Do not paste it into Codex, a command line or a repository.
 
-From PowerShell **in the project you want Pi to work on**, run the following. Clone the bridge outside that project.
+Install once per Windows user. Run these commands from any PowerShell directory. You can switch projects without running setup again.
 
 ```powershell
 $bridge = Join-Path $HOME "pi-delegate"
 git clone https://github.com/sebnado/pi-delegate.git $bridge
-py -3 "$bridge\setup_local.py" --project .
+py -3 "$bridge\setup_local.py"
 py -3 "$bridge\setup_local.py" --check
 ```
 
@@ -27,22 +27,23 @@ If the bridge is already cloned, use `git -C $bridge pull --ff-only` in place of
 
 Quit the Codex app completely, reopen the local project and try this prompt.
 
-> Call pi_list and pi_health. Verify local mode, the current project and a working route. Use pi_start with iq4 for a read-only task to identify this project's test command. Poll pi_inspect with the returned cursor and wait=30 until done. Check pi_patch for unexpected edits. Summarize the result without applying anything.
+> Use the absolute path of the current Git checkout as project for pi_list and pi_start. Check pi_health. Verify local mode and a working route. Use pi_start with iq4 for a read-only task to identify this project's test command. Poll pi_inspect with the returned cursor and wait=30 until done. Check pi_patch for unexpected edits. Summarize the result without applying anything.
 
 ## Connectivity
 
-Routes are tried in configured order before each model call. The gateway certificate fingerprint is verified before the token or prompt is sent. Each client can override the addresses, order and ports independently, provided the routes reach the same certificate. For example, from the target repo:
+Routes are tried in configured order before each model call. The gateway certificate fingerprint is verified before the token or prompt is sent. Each client can override the addresses, order and ports independently, provided the routes reach the same certificate. For example, in PowerShell:
 
 ```powershell
-py -3 "$bridge\setup_local.py" --project . --endpoint https://gpu.lan:8090 --endpoint https://gpu.example.ts.net:9443
+py -3 "$bridge\setup_local.py" --endpoint https://gpu.lan:8090 --endpoint https://gpu.example.ts.net:9443
 ```
 
-Use an actual listening port or a TCP port mapping. TLS-terminating proxies with a different certificate won't match. The first reachable pinned endpoint wins. A dropped in-flight stream may require resuming the job. The bridge does not replay a partially submitted request on another route. Run `--check` to check every route. One working route is sufficient. Use `--pair` to replace credentials. Re-run setup to update the harness or change the registered project. Only one project is registered per user at a time. Finish active jobs before changing it.
+Use an actual listening port or a TCP port mapping. TLS-terminating proxies with a different certificate won't match. The first reachable pinned endpoint wins. A dropped in-flight stream may require resuming the job. The bridge does not replay a partially submitted request on another route. Run `--check` to check every route. One working route is sufficient. Use `--pair` to replace credentials. Re-run setup only to update the harness or connection settings. Existing native installations keep their saved pairing and migrate the previous project’s session metadata. Finish active jobs before updating.
 
 ## Workflow
 
-- `pi_list` shows the registered project and job IDs. `pi_health` probes routes without switching models.
-- `pi_start` takes project, task and model (`q5`, `iq4`, `flash`). Q5 is the default. Jobs use native 256K context, up to 32K output and high thinking. A new worktree starts at HEAD. Uncommitted files and untracked dependencies are omitted. No repository upload occurs. Model prompts, file excerpts and tool outputs can contain source and private data.
+- `pi_list` lists saved jobs across all local repositories. Pass an absolute project path to filter by checkout. `pi_health` probes routes without switching models.
+- `pi_start` takes project, task and model (`q5`, `iq4`, `flash`). Pass an absolute path to the current trusted Git checkout or one of its subdirectories. The bridge resolves the root independently for each request. Q5 is the default. Jobs use native 256K context, up to 32K output and high thinking. A new worktree starts at HEAD. Uncommitted files and untracked dependencies are omitted. No repository upload occurs. Model prompts, file excerpts and tool outputs can contain source and private data.
+- Jobs stay bound to the original checkout by ID. Pass the optional `project` argument on subsequent calls to reject a mismatched job ID. Each repository has its own job directory. The legacy SSH mode still uses its registered project.
 - `pi_inspect` reads events, shell activity, assistant replies, reports and state. Pass the returned cursor and wait up to 40 seconds. Use cursor -5 for recent entries. Read through total even if the job is done. Codex must poll. A worker cannot wake an idle conversation.
 - `pi_send` supports steer after the current step, follow_up after the turn, and resume with persisted history and files. `pi_cancel` requests an abort. Model loading and long commands can delay cancellation.
 - `pi_patch` exports a cumulative patch from the original commit and checks it against your main checkout. It uses a separate Git index. Review the full file including new files and run tests before integrating. No automatic merge. Patches above 16 MiB require direct worktree review.

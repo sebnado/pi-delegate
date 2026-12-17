@@ -44,6 +44,49 @@ class TestLocal(unittest.TestCase):
         with self.assertRaises(ValueError):
             transport.connect(dict(cfg, endpoints=["http://valid:443"]))
 
+    def test_multiple_projects(self):
+        with (
+            tempfile.TemporaryDirectory() as d,
+            patch.object(local_agent, "ROOT", Path(d) / "client"),
+        ):
+            jobs = []
+            for name in ("one", "two"):
+                repo = Path(d) / name / "same name"
+                subprocess.check_call(["git", "init", "-q", str(repo)])
+                local_agent.git(
+                    repo,
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@localhost",
+                    "commit",
+                    "--allow-empty",
+                    "-qm",
+                    "base",
+                )
+                (repo / "sub").mkdir()
+                cfg = local_agent.project_config({}, str(repo / "sub"))
+                with (
+                    patch.object(local_agent, "probe"),
+                    patch.object(local_agent, "send", lambda j, q: j),
+                ):
+                    j = local_agent.dispatch(
+                        cfg,
+                        dict(action="start", model="iq4", message="test", base="HEAD"),
+                    )
+                jobs.append((cfg, j))
+            self.assertNotEqual(jobs[0][0]["project"], jobs[1][0]["project"])
+            self.assertEqual(len(local_agent.dispatch({}, dict(action="list"))), 2)
+            for cfg, j in jobs:
+                listed = local_agent.dispatch(cfg, dict(action="list"))
+                self.assertEqual([x["job"] for x in listed], [j.name])
+                self.assertEqual(local_agent.find_job(j.name)["repo"], cfg["repo"])
+                local_agent.git(cfg["repo"], "worktree", "remove", str(j / "work"))
+            with self.assertRaisesRegex(ValueError, "different project"):
+                local_agent.find_job(jobs[0][1].name, jobs[1][0]["repo"])
+            with self.assertRaisesRegex(ValueError, "absolute"):
+                local_agent.project_config({}, ".")
+
     def test_patch(self):
         with (
             tempfile.TemporaryDirectory() as d,
