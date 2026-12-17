@@ -125,4 +125,10 @@ def pump(j, proc, mid, lock, read, save, event):
                     failed = True
                     event(j, "error", m.get("errorMessage") or m["stopReason"])
         if t == "extension_ui_request":
+            message = str(e.get("message", ""))
+            if e.get("method") == "notify" and message.startswith("PI_HARNESS_REVIEW "):
+                blocked = True
+                event(j, "attention", "needs_input: " + message[:250])
+                event(j, "report", "Worker stopped before execution. Review in parent: " + message[18:250])
+                continue
             raise RuntimeError("Pi requested interactive UI")

@@ -57,6 +57,7 @@ class TestLocal(unittest.TestCase):
                         self.assertEqual("--no-builtin-tools" in args, not trusted)
                         self.assertEqual("sandbox.ts" in args, not trusted)
                         if trusted:
+                            self.assertIn("trusted.ts", args)
                             self.assertIn(cfg["repo"], args[-1])
                             for action in ("steer", "resume", "follow_up"):
                                 with self.assertRaisesRegex(ValueError, "pi --trusted"):
@@ -65,6 +66,14 @@ class TestLocal(unittest.TestCase):
                             reply = local_agent.send(job, dict(action="resume", message="work"))
                             self.assertEqual(reply["access"], "sandbox")
             self.assertIn("--no-builtin-tools", local_agent.worker_options({}, "sandbox.ts"))
+            meta = dict(access="yolo", repo="repo")
+            args = local_agent.worker_options(meta, "sandbox.ts")
+            self.assertNotIn("trusted.ts", args)
+            self.assertNotIn("--no-builtin-tools", args)
+            local_agent.save(job / "meta", meta)
+            with patch.object(local_agent, "TRUSTED_LAUNCH", True):
+                with self.assertRaisesRegex(ValueError, "pi --yolo"):
+                    local_agent.send(job, dict(action="resume", message="test"))
 
     @patch("transport.http.client.HTTPSConnection", Connection)
     def test_route_order(self):
@@ -241,6 +250,13 @@ class TestLocal(unittest.TestCase):
         saved, events = run(blocked)
         self.assertEqual(saved.get("state"), "needs_input")
         self.assertIn(("report", "Pick A or B"), events)
+        saved, events = run([
+            ("agent_start", {}),
+            ("extension_ui_request", {"method":"notify", "message":"PI_HARNESS_REVIEW write requires approval"}),
+            ("agent_end", {}),
+        ])
+        self.assertEqual(saved["state"], "needs_input")
+        self.assertTrue(any(k=="report" and "write requires approval" in t for k,t in events))
         self.assertTrue(any(kind == "attention" for kind, _ in events))
 
         saved, _ = run(

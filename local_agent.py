@@ -19,7 +19,9 @@ from transport import probe, proxy
 ROOT = Path(__file__).resolve().parent
 # Only the launcher selects this mode. Never accept it from MCP arguments.
 # Consume it here so a scheduler cannot pass its own authority to a child.
-TRUSTED_LAUNCH = os.environ.pop("PI_HARNESS_TRUSTED_WORKERS", "") == "1"
+_launch = os.environ.pop("PI_HARNESS_TRUSTED_WORKERS", "")
+TRUSTED_LAUNCH = _launch == "1"
+YOLO_LAUNCH = _launch == "yolo"
 TERMINAL = ("done", "failed", "cancelled", "interrupted", "needs_input", "blocked")
 ACTIVE = ("starting", "running", "queued", "waiting")
 BAD_DEPENDENCY = ("failed", "cancelled", "interrupted", "needs_input", "blocked")
@@ -277,8 +279,11 @@ def send(j, q):
     with lock(j / "send.lock"):
         meta = read(j / "meta")
         access = meta.get("access", "sandbox")
-        if access == "trusted" and not TRUSTED_LAUNCH and q["action"] != "cancel":
-            raise ValueError("Use pi --trusted to steer or resume this trusted worker.")
+        if q["action"] != "cancel":
+            if access == "trusted" and not (TRUSTED_LAUNCH or YOLO_LAUNCH):
+                raise ValueError("Use pi --trusted to steer or resume this trusted worker.")
+            if access == "yolo" and not YOLO_LAUNCH:
+                raise ValueError("Only pi --yolo can steer or resume an unreviewed worker.")
         st = state(j)
         active = st in ("starting", "running")
         action = q["action"]
@@ -435,7 +440,7 @@ def dispatch(cfg, q):
                 project=cfg["project"],
                 repo=cfg["repo"],
                 depends_on=deps,
-                access="trusted" if TRUSTED_LAUNCH else "sandbox",
+                access="yolo" if YOLO_LAUNCH else "trusted" if TRUSTED_LAUNCH else "sandbox",
             ),
         )
         q = dict(q, instructions=worktree_instructions(j / "work"))
@@ -503,8 +508,8 @@ def dispatch(cfg, q):
 def worker_options(meta, ext):
     # Queue scheduling may happen in a different process. Only the original
     # job's saved mode matters here. Jobs predating access modes stay in MXC.
-    if meta.get("access") == "trusted":
-        tools = []
+    if meta.get("access") in ("trusted", "yolo"):
+        tools = [] if meta["access"] == "yolo" else ["-e", str(Path(ext).with_name("trusted.ts"))]
         policy = (
             "You are a trusted worker with native read, write, edit and bash tools "
             "and network access. Work in this detached worktree for patch review. "
@@ -540,6 +545,11 @@ def worker(j):
             node = base_dir / "node_modules/node-win-x64/bin/node.exe"
             cli = base_dir / "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
             ext = base_dir / "harness/index.ts"
+            if meta.get("access") == "trusted" and not all(
+                (base_dir / "harness" / f).is_file()
+                for f in ("trusted.ts", "trusted.mjs", "native-policy.mjs")
+            ):
+                raise RuntimeError("Update Pi Harness to enable native worker review.")
             if not all(p.is_file() for p in (node, cli, ext)):
                 raise RuntimeError("Shared Pi Harness is incomplete, run setup.ps1")
 
