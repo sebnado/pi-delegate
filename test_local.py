@@ -253,11 +253,12 @@ class TestLocal(unittest.TestCase):
         saved, events = run([
             ("agent_start", {}),
             ("extension_ui_request", {"method":"notify", "message":"PI_HARNESS_REVIEW write requires approval"}),
-            ("agent_end", {}),
+            ("tool_execution_start", {"toolName": "bash", "args": {"command": "ls"}}),
         ])
         self.assertEqual(saved["state"], "needs_input")
         self.assertTrue(any(k=="report" and "write requires approval" in t for k,t in events))
         self.assertTrue(any(kind == "attention" for kind, _ in events))
+        self.assertNotIn(("bash", "ls"), events)
 
         saved, _ = run(
             [

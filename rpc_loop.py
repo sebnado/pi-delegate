@@ -127,8 +127,11 @@ def pump(j, proc, mid, lock, read, save, event):
         if t == "extension_ui_request":
             message = str(e.get("message", ""))
             if e.get("method") == "notify" and message.startswith("PI_HARNESS_REVIEW "):
-                blocked = True
                 event(j, "attention", "needs_input: " + message[:250])
                 event(j, "report", "Worker stopped before execution. Review in parent: " + message[18:250])
-                continue
+                # The model may keep calling tools and never emit agent_end.
+                # The supervisor can resume from the saved session in a new worker.
+                with lock(j / "send.lock"):
+                    save(j / "state", "cancelled" if abort else "needs_input")
+                return
             raise RuntimeError("Pi requested interactive UI")
