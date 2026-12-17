@@ -17,6 +17,9 @@ from rpc_loop import pump
 from transport import probe, proxy
 
 ROOT = Path(__file__).resolve().parent
+TERMINAL = ("done", "failed", "cancelled", "interrupted", "needs_input", "blocked")
+ACTIVE = ("starting", "running", "queued", "waiting")
+BAD_DEPENDENCY = ("failed", "cancelled", "interrupted", "needs_input", "blocked")
 
 
 def lock(path):
@@ -51,6 +54,7 @@ def state(j):
         try:
             with FileLock(str(j / "live.lock"), timeout=0):
                 if s == "running" or time.time() - (j / "state").stat().st_mtime > 20:
+                    save(j / "state", "interrupted")
                     return "interrupted"
         except Timeout:
             pass
@@ -120,53 +124,283 @@ def validate_worktree(j, meta):
         raise ValueError("Job worktree does not match its original repository")
 
 
-def send(j, q):
-    with lock(j / "send.lock"):
-        active = state(j) in ("running", "starting")
-        if q["action"] == "cancel":
-            if not active:
-                return dict(job=j.name, state=state(j))
-            cmd = {"type": "abort"}
-        else:
-            if not q["message"].strip():
-                raise ValueError("Empty task")
-            cmd = dict(
-                type="prompt",
-                message=q["message"],
-                streamingBehavior="followUp" if q["action"] == "follow_up" else "steer",
-            )
-        cmd["id"] = uuid.uuid4().hex[:10]
-        save(j / (str(time.time_ns()) + ".cmd"), cmd)
-        if not active:
-            save(j / "state", "starting")
-            opts = (
-                dict(creationflags=sp.DETACHED_PROCESS | sp.CREATE_NEW_PROCESS_GROUP)
-                if os.name == "nt"
-                else dict(start_new_session=True)
-            )
-            with (j / "stderr").open("ab") as log:
-                sp.Popen(
-                    [sys.executable, str(ROOT / "local_agent.py"), str(j)],
-                    cwd=j,
-                    stdin=sp.DEVNULL,
-                    stdout=log,
-                    stderr=log,
-                    **opts,
-                )
-        return dict(
-            job=j.name, request=cmd["id"], state=state(j), worktree=str(j / "work")
+def compose_prompt(message, context="", instructions=""):
+    parts = []
+    ctx = str(context or "").strip()
+    if ctx:
+        if len(ctx) > 16000:
+            ctx = ctx[:16000] + "\n...[truncated]"
+        parts.append("<parent_context>\n" + ctx + "\n</parent_context>")
+    ins = str(instructions or "").strip()
+    if ins:
+        if len(ins) > 24000:
+            ins = ins[:24000] + "\n...[truncated]"
+        parts.append("<repo_instructions>\n" + ins + "\n</repo_instructions>")
+    parts.append(str(message))
+    return "\n\n".join(parts)
+
+
+def worktree_instructions(work):
+    chunks = []
+    for name in ("AGENTS.md", "CLAUDE.md"):
+        p = Path(work) / name
+        if not p.is_file():
+            continue
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            continue
+        if text:
+            chunks.append("## " + name + "\n" + text[:12000])
+    return "\n\n".join(chunks)
+
+
+def spawn_worker(j):
+    opts = (
+        dict(creationflags=sp.DETACHED_PROCESS | sp.CREATE_NEW_PROCESS_GROUP)
+        if os.name == "nt"
+        else dict(start_new_session=True)
+    )
+    with (j / "stderr").open("ab") as log:
+        sp.Popen(
+            [sys.executable, str(ROOT / "local_agent.py"), str(j)],
+            cwd=j,
+            stdin=sp.DEVNULL,
+            stdout=log,
+            stderr=log,
+            **opts,
         )
 
 
+def schedule():
+    jobs_root = ROOT / "jobs"
+    jobs_root.mkdir(parents=True, exist_ok=True)
+    with FileLock(str(jobs_root / "scheduler.lock"), timeout=10):
+        jobs = [p.parent for p in jobs_root.glob("*/*/meta")]
+        for j in jobs:
+            if state(j) in ("starting", "running"):
+                return
+        try:
+            last = read(jobs_root / "scheduler.json").get("model")
+        except (OSError, ValueError):
+            last = None
+        eligible = []
+        for j in jobs:
+            with lock(j / "send.lock"):
+                qfile = j / "queue"
+                if not qfile.exists():
+                    continue
+                st = state(j)
+                if st not in ("queued", "waiting", "blocked"):
+                    qfile.unlink(missing_ok=True)
+                    continue
+                meta = read(j / "meta")
+                deps = meta.get("depends_on") or []
+                if deps:
+                    project = j.parent
+                    dep_states = {}
+                    for dep in deps:
+                        dep_dir = project / dep
+                        dep_states[dep] = (
+                            state(dep_dir)
+                            if (dep_dir / "meta").is_file()
+                            else "missing"
+                        )
+                    bad = next(
+                        (
+                            (dep, ds)
+                            for dep, ds in dep_states.items()
+                            if ds in BAD_DEPENDENCY or ds == "missing"
+                        ),
+                        None,
+                    )
+                    if bad:
+                        if st != "blocked":
+                            save(j / "state", "blocked")
+                            event(
+                                j,
+                                "attention",
+                                "blocked: dependency %s is %s" % bad,
+                            )
+                        continue
+                    if not all(ds == "done" for ds in dep_states.values()):
+                        if st == "blocked":
+                            save(j / "state", "waiting")
+                        continue
+                    if st != "queued":
+                        save(j / "state", "queued")
+                elif st != "queued":
+                    save(j / "state", "queued")
+                try:
+                    qmeta = read(qfile)
+                except (OSError, ValueError):
+                    qmeta = {}
+                priority = int(qmeta.get("priority", 0) or 0)
+                at = float(qmeta.get("at", 0) or 0)
+                eligible.append(
+                    (
+                        -priority,
+                        0 if meta.get("model") == last else 1,
+                        at,
+                        j.name,
+                        j,
+                    )
+                )
+        if not eligible:
+            return
+        eligible.sort()
+        for item in eligible:
+            j = item[-1]
+            with lock(j / "send.lock"):
+                if not (j / "queue").exists() or state(j) != "queued":
+                    continue
+                meta = read(j / "meta")
+                (j / "queue").unlink(missing_ok=True)
+                save(j / "state", "starting")
+                save(
+                    jobs_root / "scheduler.json",
+                    dict(model=meta.get("model"), job=j.name, at=time.time()),
+                )
+                try:
+                    spawn_worker(j)
+                except Exception as exc:
+                    event(j, "error", str(exc)[:500])
+                    save(j / "state", "failed")
+                return
+
+
+def send(j, q):
+    with lock(j / "send.lock"):
+        st = state(j)
+        active = st in ("starting", "running")
+        action = q["action"]
+        if action == "cancel":
+            if st in ("queued", "waiting", "blocked"):
+                for p in j.glob("*.cmd"):
+                    p.unlink(missing_ok=True)
+                (j / "queue").unlink(missing_ok=True)
+                save(j / "state", "cancelled")
+                return dict(job=j.name, state="cancelled", worktree=str(j / "work"))
+            if not active:
+                return dict(job=j.name, state=st, worktree=str(j / "work"))
+            cmd = {"type": "abort"}
+        else:
+            if not str(q.get("message", "")).strip():
+                raise ValueError("Empty task")
+            cmd = dict(
+                type="prompt",
+                message=compose_prompt(
+                    q["message"], q.get("context", ""), q.get("instructions", "")
+                ),
+                streamingBehavior="followUp" if action == "follow_up" else "steer",
+            )
+        cmd["id"] = uuid.uuid4().hex[:10]
+        save(j / (str(time.time_ns()) + ".cmd"), cmd)
+        if active:
+            return dict(
+                job=j.name, request=cmd["id"], state=st, worktree=str(j / "work")
+            )
+        if st in ("queued", "waiting", "blocked"):
+            if "priority" in q:
+                try:
+                    qmeta = read(j / "queue") if (j / "queue").exists() else {}
+                    qmeta["priority"] = max(
+                        int(qmeta.get("priority", 0) or 0),
+                        int(q.get("priority") or 0),
+                    )
+                    save(j / "queue", qmeta)
+                except (OSError, ValueError, TypeError):
+                    pass
+            result = dict(
+                job=j.name, request=cmd["id"], state=st, worktree=str(j / "work")
+            )
+        else:
+            meta = read(j / "meta")
+            has_deps = bool(meta.get("depends_on"))
+            new_state = "waiting" if has_deps else "queued"
+            save(
+                j / "queue",
+                dict(priority=int(q.get("priority") or 0), at=time.time()),
+            )
+            save(j / "state", new_state)
+            event(
+                j,
+                new_state,
+                "Waiting for dependency jobs"
+                if has_deps
+                else "Waiting for a GPU slot",
+            )
+            result = dict(
+                job=j.name, request=cmd["id"], state=new_state, worktree=str(j / "work")
+            )
+    schedule()
+    result["state"] = state(j)
+    return result
+
+
+def job_dir(cfg, job):
+    if not re.fullmatch("[0-9a-f]{12}", job):
+        raise ValueError("Invalid job")
+    if cfg.get("project"):
+        j = ROOT / "jobs" / cfg["project"] / job
+        if not (j / "meta").is_file():
+            raise ValueError("Unknown job for this project")
+        meta = read(j / "meta")
+        if meta["project"] != cfg["project"] or (
+            cfg.get("repo") and Path(meta["repo"]) != Path(cfg["repo"])
+        ):
+            raise ValueError("Job belongs to a different project")
+        return j
+    paths = list((ROOT / "jobs").glob(f"*/{job}/meta"))
+    if len(paths) != 1:
+        raise ValueError("Unknown or ambiguous job ID")
+    return paths[0].parent
+
+
 def dispatch(cfg, q):
-    if q["action"] == "list" and not cfg.get("project"):
+    action = q["action"]
+    if action == "list" and not cfg.get("project"):
         return [
             dict(job=p.parent.name, **read(p), state=state(p.parent))
             for p in (ROOT / "jobs").glob("*/*/meta")
         ]
+    if action == "wait":
+        root = ROOT / "jobs" / cfg["project"] if cfg.get("project") else ROOT / "jobs"
+        if q.get("jobs") is None:
+            metas = root.glob("*/meta") if cfg.get("project") else root.glob("*/*/meta")
+            targets = [
+                p.parent
+                for p in metas
+                if state(p.parent) in ACTIVE
+            ]
+        else:
+            jobs = q["jobs"]
+            if not isinstance(jobs, list) or not jobs:
+                raise ValueError("jobs must be a non-empty list")
+            targets = [job_dir(cfg, job) for job in jobs]
+        if not targets:
+            return dict(jobs=[], attention=[], timed_out=False)
+        end = time.monotonic() + min(40, max(0, q.get("wait", 30)))
+        while True:
+            statuses = []
+            for j in targets:
+                meta = read(j / "meta")
+                statuses.append(
+                    dict(
+                        job=j.name,
+                        state=state(j),
+                        model=meta.get("model"),
+                        project=meta.get("project"),
+                        repo=meta.get("repo"),
+                    )
+                )
+            attention = [s["job"] for s in statuses if s["state"] in TERMINAL]
+            timed_out = not attention and time.monotonic() >= end
+            if attention or timed_out:
+                return dict(jobs=statuses, attention=attention, timed_out=timed_out)
+            time.sleep(0.35)
     folder = ROOT / "jobs" / cfg["project"]
     folder.mkdir(parents=True, exist_ok=True)
-    action = q["action"]
     if action == "list":
         return [
             dict(job=p.parent.name, **read(p), state=state(p.parent))
@@ -174,9 +408,17 @@ def dispatch(cfg, q):
         ]
     if action == "start":
         probe(cfg)
+        deps = q.get("depends_on") or []
+        if not isinstance(deps, list):
+            raise ValueError("depends_on must be a list of job IDs")
         j = folder / uuid.uuid4().hex[:12]
         j.mkdir()
         git(cfg["repo"], "worktree", "add", "--detach", str(j / "work"), q["base"])
+        for dep in deps:
+            if not isinstance(dep, str) or not re.fullmatch("[0-9a-f]{12}", dep):
+                raise ValueError("Invalid dependency job ID")
+            if not (folder / dep / "meta").is_file():
+                raise ValueError("Unknown dependency job: " + dep)
         save(
             j / "meta",
             dict(
@@ -184,8 +426,10 @@ def dispatch(cfg, q):
                 base=q["base"],
                 project=cfg["project"],
                 repo=cfg["repo"],
+                depends_on=deps,
             ),
         )
+        q = dict(q, instructions=worktree_instructions(j / "work"))
         return send(j, q)
     if not re.fullmatch("[0-9a-f]{12}", q["job"]):
         raise ValueError("Invalid job")
@@ -219,6 +463,9 @@ def dispatch(cfg, q):
                     cursor=i + len(page),
                     total=len(lines),
                     events=[json.loads(x) for x in page],
+                    usage=read(j / "usage.json")
+                    if (j / "usage.json").exists()
+                    else None,
                 )
             time.sleep(0.35)
     if action == "patch":
@@ -253,6 +500,7 @@ def worker(j):
             mid = meta["model"]
             validate_worktree(j, meta)
             save(j / "state", "running")
+            (j / "pid").write_text(str(os.getpid()))
             with proxy(cfg, lambda ep: event(j, "route", ep)) as (base, key):
                 provider = dict(
                     api="openai-completions",
@@ -308,7 +556,7 @@ def worker(j):
                         "--tools",
                         "read,edit,write,bash,report",
                         "--append-system-prompt",
-                        "Work only inside this detached Git worktree. Never modify the parent checkout, access credentials, push, commit, or install packages. Report important progress and blockers with report. Run relevant tests and summarize results.",
+                        "Work only inside this detached Git worktree. Never modify the parent checkout, access credentials, push, commit, or install packages. Report important progress with report. If you need a decision or are blocked, call report with blocked=true and end your turn. Run relevant tests and summarize results.",
                     ],
                     env=env,
                     cwd=j / "work",
@@ -328,6 +576,11 @@ def worker(j):
                     proc.wait(4)
                 except sp.TimeoutExpired:
                     proc.terminate()
+            (j / "pid").unlink(missing_ok=True)
+    try:
+        schedule()
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":

@@ -88,6 +88,17 @@ def register_one(name, exe, script, home, claude):
         skill.parent.mkdir(parents=True, exist_ok=True)
         if not skill.exists():
             skill.write_bytes(body)
+        if name == "pi":
+            ext_dir = root / "extensions"
+            ext = ext_dir / "pi-delegate-notify.ts"
+            ext_body = (SOURCE / "notify.ts").read_bytes()
+            if ext.exists() and ext.read_bytes() != ext_body:
+                raise SystemExit(
+                    f"Existing extension differs at {ext}. Back it up and move it first."
+                )
+            ext_dir.mkdir(parents=True, exist_ok=True)
+            if not ext.exists():
+                ext.write_bytes(ext_body)
     print(f"Registered pi_delegate globally for {name} in {conf}")
 
 
@@ -236,6 +247,7 @@ def main():
         "rpc_loop.py",
         "transport.py",
         "report.ts",
+        "notify.ts",
         "test_responsive.py",
     ]:
         shutil.copyfile(SOURCE / name, DEST / name)

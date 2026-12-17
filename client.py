@@ -102,9 +102,14 @@ if cfg.get("mode") == "local":
 
 @tool
 def pi_start(
-    project: str, task: str, model: Literal["q5", "iq4", "flash"] = "q5"
+    project: str,
+    task: str,
+    model: Literal["q5", "iq4", "flash"] = "q5",
+    context: str | None = None,
+    priority: int = 0,
+    depends_on: list[str] | None = None,
 ) -> dict:
-    """Delegate committed HEAD in the current project. Always pass its absolute Git working directory. Native shell access, trusted tasks only. Review with pi_inspect and pi_patch."""
+    """Delegate committed HEAD in the current project. Always pass its absolute Git working directory. context is a concise summary of relevant parent decisions, constraints and files (no secrets). Higher priority jobs run first; depends_on lists job IDs that must finish with state done before this job starts. Native shell access, trusted tasks only. Review with pi_inspect and pi_patch."""
     if local:
         import local_agent
 
@@ -133,7 +138,15 @@ def pi_start(
         raise ValueError("Snapshot exceeds 256 MiB")
     return dict(
         **call(
-            "start", snapshot, project=str(repo), model=model, message=task, base=base
+            "start",
+            snapshot,
+            project=str(repo),
+            model=model,
+            message=task,
+            base=base,
+            context=context or "",
+            priority=int(priority),
+            depends_on=list(depends_on or []),
         ),
         base=base,
         repo=str(repo),
@@ -160,14 +173,31 @@ def pi_inspect(
 
 
 @tool
+def pi_wait(
+    jobs: list[str] | None = None,
+    wait: int = 30,
+    project: str | None = None,
+) -> dict:
+    """Wait until any listed job (default: any active job) finishes, fails, is cancelled or needs input. Returns each job's state; wait is capped at 40 seconds. On Pi, background notifications also wake you when tracked jobs settle."""
+    return call("wait", jobs=jobs, wait=wait, project=project)
+
+
+@tool
 def pi_send(
     job: str,
     message: str,
     mode: Literal["steer", "follow_up", "resume"] = "steer",
     project: str | None = None,
+    context: str | None = None,
+    priority: int | None = None,
 ) -> dict:
-    """Steer after the current tool step, queue a follow_up after the turn, or resume saved Pi history and files. Check pi_inspect for delivery."""
-    return call(mode, job=job, message=message, project=project)
+    """Steer after the current tool step, queue a follow_up after the turn, or resume saved Pi history and files. context adds optional parent context; priority updates a queued job's priority. Check pi_inspect for delivery."""
+    extra = {}
+    if context:
+        extra["context"] = context
+    if priority is not None:
+        extra["priority"] = int(priority)
+    return call(mode, job=job, message=message, project=project, **extra)
 
 
 @tool

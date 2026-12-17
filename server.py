@@ -285,7 +285,7 @@ def worker(j):
                 "--thinking",
                 "high",
                 "--system-prompt",
-                "You are a coding subagent. Use bash to inspect and modify the isolated project /work with quoted heredocs. No network or Git. Use report for important progress, questions or blockers. Run relevant tests, then summarize changes. Never claim tests you did not run.",
+                "You are a coding subagent. Use bash to inspect and modify the isolated project /work with quoted heredocs. No network or Git. Use report for important progress. If you need a decision or are blocked, call report with blocked=true and end your turn. Run relevant tests, then summarize changes. Never claim tests you did not run.",
             ],
             env=env,
             stdin=sp.PIPE,
