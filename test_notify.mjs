@@ -20,7 +20,11 @@ fs.writeFileSync(
 
 const handlers = {};
 const sent = [];
+const available=["pi_start","pi_wait","pi_inspect","pi_list","pi_patch","read"];
+let active=[...available];
 const pi = {
+  getActiveTools:()=>active,
+  setActiveTools:names=>{active=names},
   on(name, fn) {
     handlers[name] = fn;
   },
@@ -122,17 +126,24 @@ fs.mkdirSync(queuedDir, { recursive: true });
 fs.writeFileSync(path.join(queuedDir, "meta"), JSON.stringify({ model: "q5", repo: tmp, project: "test" }));
 fs.writeFileSync(path.join(queuedDir, "state"), JSON.stringify("queued"));
 fs.writeFileSync(path.join(queuedDir, "events"), "");
+const old = new Date(Date.now()-2*60*60*1000);
+fs.utimesSync(path.join(queuedDir,"state"),old,old);
 await handlers.tool_execution_end({
   toolName: "mcp__pi_delegate__pi_start",
   result: { content: [{ type: "text", text: JSON.stringify({ job: queuedId, state: "queued" }) }] },
 });
 await new Promise((r) => setTimeout(r, 900));
 assert.equal(sent.length, 2, "queued job should not notify while queued");
-fs.writeFileSync(path.join(queuedDir, "state"), JSON.stringify("done"));
+fs.writeFileSync(path.join(queuedDir, "state"), JSON.stringify("running"));
+fs.utimesSync(path.join(queuedDir,"state"),old,old);
+await new Promise(r=>setTimeout(r,150));
+assert.equal(sent.length,2,"long-running jobs need no pid heartbeat");
 fs.writeFileSync(
   path.join(queuedDir, "events"),
   JSON.stringify([0, "assistant", "Queued job finished"]) + "\n",
 );
+fs.writeFileSync(path.join(queuedDir,"state.tmp"),JSON.stringify("done"));
+fs.renameSync(path.join(queuedDir,"state.tmp"),path.join(queuedDir,"state"));
 await new Promise((r) => setTimeout(r, 1300));
 assert.equal(sent.length, 3, "queued job should notify once finished");
 assert.match(sent[2].message.content, new RegExp(queuedId));
@@ -158,6 +169,50 @@ await new Promise((r) => setTimeout(r, 100));
 assert.equal(sent.length, 4, "should notify once idle");
 assert.match(sent[3].message.content, new RegExp(idleId));
 
-await handlers.session_shutdown();
+assert.ok(!active.includes("pi_wait"))
+assert.ok((await handlers.tool_call({toolName:"mcp__pi_delegate__pi_wait"})).block)
+const ack=await handlers.tool_result({toolName:"pi_start",content:[{type:"text",text:JSON.stringify({job:id,state:"queued"})}]})
+assert.match(ack.content[1].text,/Notification armed/)
+assert.deepEqual(active,["pi_start","pi_patch","read"])
+assert.ok((await handlers.tool_call({toolName:"pi_inspect",input:{job:id}})).block)
+await handlers.before_agent_start({systemPrompt:"",messageType:"user"})
+assert.ok(active.includes("pi_inspect"))
+const inspect={toolName:"pi_inspect",input:{job:id,wait:30}}
+await handlers.tool_call(inspect)
+assert.equal(inspect.input.wait,0)
+const sleep=ms=>new Promise(r=>setTimeout(r,ms))
+const ctx={mode:"tui",sessionManager:{getBranch:()=>history}}
+await handlers.session_start({},ctx)
+await sleep(850)
+assert.equal(sent.length,5,"catch up completion while Pi was closed")
+history.push({type:"custom_message",customType:"pi-delegate",details:sent.at(-1).message.details})
+await handlers.session_start({},ctx)
+await sleep(850)
+assert.equal(sent.length,5,"a persisted notice must not replay")
+fs.writeFileSync(path.join(resumedDir,"state"),JSON.stringify("waiting"))
+fs.utimesSync(path.join(resumedDir,"state"),old,old)
+await handlers.tool_execution_end({toolName:"pi_send",result:history[0].message})
+await sleep(850)
+assert.equal(sent.length,5,"dependency waits have no pid")
+fs.writeFileSync(path.join(resumedDir,"state"),JSON.stringify("done"))
+await sleep(850)
+assert.equal(sent.length,6,"a resumed job should notify again")
+// Reopen with two outstanding jobs and a stale interruption from the old notifier.
+const replay = [resumedId,queuedId].map(job=>({type:"message",message:{
+  role:"toolResult",toolName:"pi_start",content:[{type:"text",text:JSON.stringify({job,state:"queued"})}]
+}}))
+replay.push({type:"custom_message",customType:"pi-delegate",details:{jobs:[{job:queuedId,state:"interrupted"}]}})
+await handlers.session_start({}, {mode:"rpc",sessionManager:{getBranch:()=>replay}})
+await new Promise(r=>setImmediate(r))
+assert.equal(sent.length,7)
+assert.deepEqual(sent.at(-1).message.details.jobs.map(j=>j.job).sort(),[resumedId,queuedId].sort())
+await handlers.session_shutdown()
+for(const mode of ["print","json"]){
+  active=[...available]
+  await handlers.session_start({}, {mode})
+  assert.ok(active.includes("pi_wait"))
+  assert.equal(await handlers.tool_call({toolName:"pi_wait"}),undefined)
+  await handlers.session_shutdown()
+}
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log("notify extension tests passed");

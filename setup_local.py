@@ -3,6 +3,7 @@
 import argparse
 import base64
 import getpass
+import hashlib
 import json
 import os
 import shutil
@@ -84,6 +85,17 @@ def register_clients(exe, clients):
     print("Restart selected clients completely, then ask each to call pi_health.")
 
 
+def check_managed_file(target, body, old_hash):
+    """Upgrade an unmodified released version, preserving locally edited files."""
+    if not target.exists():
+        return
+    current = target.read_bytes().replace(b"\r\n", b"\n")
+    if current == body.replace(b"\r\n", b"\n"):
+        return
+    if hashlib.sha256(current).hexdigest() != old_hash:
+        raise SystemExit(f"Existing file differs at {target}. Back it up and move it first.")
+
+
 def register_one(name, exe, script, home, claude):
     if name == "claude" and not claude:
         raise SystemExit("Install Claude Code and reopen the terminal, or omit claude.")
@@ -105,8 +117,11 @@ def register_one(name, exe, script, home, claude):
         entry = data.get("mcpServers", {}).get("pi_delegate")
         skill = root / "skills/pi-delegate/SKILL.md"
         body = (SOURCE / "skills/pi-delegate/SKILL.md").read_bytes()
-        if skill.exists() and skill.read_bytes() != body:
-            raise SystemExit(f"Existing skill differs at {skill}. Back it up and move it first.")
+        check_managed_file(skill, body, "b74d95069388c3cae9616892a27dfa16e79186dc720d7924cf844af680d39560")
+        if name == "pi":
+            ext = root / "extensions/pi-delegate-notify.ts"
+            ext_body = (SOURCE / "notify.ts").read_bytes()
+            check_managed_file(ext, ext_body, "196ae1a67aa6369c5b968e5c26c1c55205b4f36b918c90b55b7dd6d03ad32db7")
         if entry is None:
             sp.run([*command, "--", str(exe), str(script)], cwd=DEST, check=True, timeout=60)
             if name == "pi":
@@ -117,18 +132,11 @@ def register_one(name, exe, script, home, claude):
         if entry is not None and (entry.get("command") != str(exe) or entry.get("args") != [str(script)]):
             raise SystemExit(f"Different pi_delegate entry in {conf}. Left it unchanged.")
         skill.parent.mkdir(parents=True, exist_ok=True)
-        if not skill.exists():
+        if not skill.exists() or skill.read_bytes() != body:
             skill.write_bytes(body)
         if name == "pi":
-            ext_dir = root / "extensions"
-            ext = ext_dir / "pi-delegate-notify.ts"
-            ext_body = (SOURCE / "notify.ts").read_bytes()
-            if ext.exists() and ext.read_bytes() != ext_body:
-                raise SystemExit(
-                    f"Existing extension differs at {ext}. Back it up and move it first."
-                )
-            ext_dir.mkdir(parents=True, exist_ok=True)
-            if not ext.exists():
+            ext.parent.mkdir(parents=True, exist_ok=True)
+            if not ext.exists() or ext.read_bytes() != ext_body:
                 ext.write_bytes(ext_body)
     print(f"Registered pi_delegate globally for {name} in {conf}")
 

@@ -43,6 +43,15 @@ class Registration(unittest.TestCase):
             self.assertTrue((config.parent / "skills/pi-delegate/SKILL.md").exists())
         self.assertFalse((self.root / "codex").exists())
 
+    def test_local_notification_edits_preserved(self):
+        ext = self.pi / "extensions/pi-delegate-notify.ts"
+        ext.parent.mkdir()
+        ext.write_text("local customization")
+        with self.assertRaisesRegex(SystemExit, "Existing file differs"):
+            setup_local.register_clients(self.exe, ["pi"])
+        self.assertEqual(ext.read_text(), "local customization")
+        self.run_cli.assert_not_called()
+
     def test_conflict(self):
         config = self.pi / "mcp.json"
         config.write_text('{"mcpServers":{"pi_delegate":{"command":"other"}}}')
