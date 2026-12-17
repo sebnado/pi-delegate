@@ -55,3 +55,18 @@ class Registration(unittest.TestCase):
             "claude", "mcp", "add", "--scope", "user", "pi_delegate",
             "--", str(self.exe), str(self.root / "client.py")])
         self.assertFalse((self.pi / "skills").exists())
+
+    def test_missing_claude_does_not_block_pi(self):
+        def add_pi(*args, **kwargs):
+            entry = dict(command=str(self.exe), args=[str(self.root / "client.py")])
+            (self.pi / "mcp.json").write_text(json.dumps(dict(mcpServers=dict(pi_delegate=entry))))
+
+        self.run_cli.side_effect = add_pi
+        with patch("shutil.which", return_value=None):
+            with self.assertRaisesRegex(SystemExit, "Install Claude Code"):
+                setup_local.register_clients(self.exe, ["claude", "pi"])
+        self.assertTrue((self.pi / "skills/pi-delegate/SKILL.md").exists())
+
+    def test_missing_pi_entry_is_reported(self):
+        with self.assertRaisesRegex(SystemExit, "Pi did not save"):
+            setup_local.register_clients(self.exe, ["pi"])

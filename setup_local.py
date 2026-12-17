@@ -42,38 +42,54 @@ def register_clients(exe, clients):
             clients.append("pi")
         if claude:
             clients.append("claude")
-    if "claude" in clients and not claude:
-        raise SystemExit("Install Claude Code and reopen the terminal, or omit claude.")
+    failures = []
     for name in dict.fromkeys(clients):
-        if name == "codex":
-            conf = Path(os.getenv("CODEX_HOME", home / ".codex")) / "config.toml"
-            register(conf, exe, script)
-        else:
-            if name == "pi":
-                root = Path(os.getenv("PI_CODING_AGENT_DIR", home / ".pi/agent"))
-                conf = root / "mcp.json"
-                cli = DEST / "runtime/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
-                command = [shutil.which("node") or "node", str(cli), "mcp", "add",
-                           "pi_delegate", "--exposure", "direct"]
-            else:
-                root = Path(os.getenv("CLAUDE_CONFIG_DIR", home / ".claude"))
-                conf = (root if "CLAUDE_CONFIG_DIR" in os.environ else home) / ".claude.json"
-                command = [claude, "mcp", "add", "--scope", "user", "pi_delegate"]
-            data = json.loads(conf.read_text(encoding="utf-8-sig")) if conf.exists() else {}
-            entry = data.get("mcpServers", {}).get("pi_delegate")
-            skill = root / "skills/pi-delegate/SKILL.md"
-            body = (SOURCE / "skills/pi-delegate/SKILL.md").read_bytes()
-            if skill.exists() and skill.read_bytes() != body:
-                raise SystemExit(f"Existing skill differs at {skill}. Back it up and move it first.")
-            if entry is None:
-                sp.run([*command, "--", str(exe), str(script)], cwd=DEST, check=True, timeout=60)
-            elif entry.get("command") != str(exe) or entry.get("args") != [str(script)]:
-                raise SystemExit(f"Different pi_delegate entry in {conf}. Left it unchanged.")
-            skill.parent.mkdir(parents=True, exist_ok=True)
-            if not skill.exists():
-                skill.write_bytes(body)
-        print(f"Registered pi_delegate globally for {name} in {conf}")
+        try:
+            register_one(name, exe, script, home, claude)
+        except (SystemExit, OSError, ValueError, sp.SubprocessError) as exc:
+            failures.append(f"{name}: {exc}")
+    if failures:
+        raise SystemExit("Registration failed for the following clients:\n" + "\n".join(failures))
     print("Restart selected clients completely, then ask each to call pi_health.")
+
+
+def register_one(name, exe, script, home, claude):
+    if name == "claude" and not claude:
+        raise SystemExit("Install Claude Code and reopen the terminal, or omit claude.")
+    if name == "codex":
+        conf = Path(os.getenv("CODEX_HOME", home / ".codex")) / "config.toml"
+        register(conf, exe, script)
+    else:
+        if name == "pi":
+            root = Path(os.getenv("PI_CODING_AGENT_DIR", home / ".pi/agent"))
+            conf = root / "mcp.json"
+            cli = DEST / "runtime/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
+            command = [shutil.which("node") or "node", str(cli), "mcp", "add",
+                       "pi_delegate", "--exposure", "direct"]
+        else:
+            root = Path(os.getenv("CLAUDE_CONFIG_DIR", home / ".claude"))
+            conf = (root if "CLAUDE_CONFIG_DIR" in os.environ else home) / ".claude.json"
+            command = [claude, "mcp", "add", "--scope", "user", "pi_delegate"]
+        data = json.loads(conf.read_text(encoding="utf-8-sig")) if conf.exists() else {}
+        entry = data.get("mcpServers", {}).get("pi_delegate")
+        skill = root / "skills/pi-delegate/SKILL.md"
+        body = (SOURCE / "skills/pi-delegate/SKILL.md").read_bytes()
+        if skill.exists() and skill.read_bytes() != body:
+            raise SystemExit(f"Existing skill differs at {skill}. Back it up and move it first.")
+        if entry is None:
+            sp.run([*command, "--", str(exe), str(script)], cwd=DEST, check=True, timeout=60)
+            if name == "pi":
+                saved = json.loads(conf.read_text(encoding="utf-8-sig")) if conf.exists() else {}
+                entry = saved.get("mcpServers", {}).get("pi_delegate")
+                if not entry:
+                    raise SystemExit(f"Pi did not save pi_delegate in {conf}. Check PI_CODING_AGENT_DIR.")
+        if entry is not None and (entry.get("command") != str(exe) or entry.get("args") != [str(script)]):
+            raise SystemExit(f"Different pi_delegate entry in {conf}. Left it unchanged.")
+        skill.parent.mkdir(parents=True, exist_ok=True)
+        if not skill.exists():
+            skill.write_bytes(body)
+    print(f"Registered pi_delegate globally for {name} in {conf}")
+
 
 
 def main():
