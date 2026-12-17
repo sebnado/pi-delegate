@@ -121,7 +121,7 @@ def register_one(name, exe, script, home, claude):
         if name == "pi":
             ext = root / "extensions/pi-delegate-notify.ts"
             ext_body = (SOURCE / "notify.ts").read_bytes()
-            check_managed_file(ext, ext_body, "196ae1a67aa6369c5b968e5c26c1c55205b4f36b918c90b55b7dd6d03ad32db7 5e053118e6c5cb3179d3b43e416fefb94d3e15fffca25b662e69d89c43892f78")
+            check_managed_file(ext, ext_body, "196ae1a67aa6369c5b968e5c26c1c55205b4f36b918c90b55b7dd6d03ad32db7 5e053118e6c5cb3179d3b43e416fefb94d3e15fffca25b662e69d89c43892f78 17fec9ad0a60f73d52636778133000286ea18d372c0e78d7e1fa57536c524c0b")
         if entry is None:
             sp.run([*command, "--", str(exe), str(script)], cwd=DEST, check=True, timeout=60)
             if name == "pi":

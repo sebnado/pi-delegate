@@ -69,7 +69,10 @@ try {
     cancel_agent: "cancel",
   })) {
     const target = "mcp__pi_delegate__pi_" + action;
-    assert.deepEqual(tools[name].prepareLoadout().hiddenDeclarations, [target]);
+    assert.deepEqual(tools[name].prepareLoadout().hiddenDeclarations, [
+      target,
+      "mcp__pi_delegate__pi_wait",
+    ]);
     const data = { job, mode: "resume", message: "continue", task: "review" };
     let called = false;
     await tools[name].execute(

@@ -241,7 +241,9 @@ function registerAgents(pi: any) {
         additionalProperties: false,
       },
       reachesTools: () => [target],
-      prepareLoadout: () => ({ hiddenDeclarations: [target] }),
+      // MCP may register wait after session_start. Hide it on every loadout
+      // refresh as well as blocking direct calls from old session history.
+      prepareLoadout: () => ({ hiddenDeclarations: [target, BRIDGE + "wait"] }),
       async execute(
         _id: string,
         args: any,
