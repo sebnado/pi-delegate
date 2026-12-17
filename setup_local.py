@@ -15,7 +15,7 @@ from transport import probe
 
 SOURCE = Path(__file__).resolve().parent
 DEST = Path.home() / ".pi-delegate"
-PI_VERSION = "1.5.0"
+PI_PACKAGE = "@earendil-works/pi-coding-agent"
 
 
 def run(*args):
@@ -138,6 +138,7 @@ def main():
             raise SystemExit(
                 "Run setup_local.py again to update the installed MCP client"
             )
+        print("Worker Pi", run(old["node"], old["pi"], "--version"), flush=True)
         print("Checking installed MCP client during a pending job...", flush=True)
         sp.run(
             [str(exe), "-m", "unittest", "test_responsive", "-v"],
@@ -206,8 +207,9 @@ def main():
             "pip",
             "install",
             "--disable-pip-version-check",
-            "mcp==1.30.0",
-            "filelock>=3.17,<4",
+            "--upgrade",
+            "mcp",
+            "filelock",
         ],
         check=True,
     )
@@ -219,8 +221,9 @@ def main():
             "install",
             "--no-audit",
             "--no-fund",
-            "--save-exact",
-            "@earendil-works/pi-coding-agent@" + PI_VERSION,
+            "--ignore-scripts",
+            "--save-exact=false",
+            PI_PACKAGE + "@latest",
         ],
         cwd=runtime,
         check=True,

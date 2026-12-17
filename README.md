@@ -23,7 +23,7 @@ py -3 "$bridge\setup_local.py"
 py -3 "$bridge\setup_local.py" --check
 ```
 
-If the bridge is already cloned, use `git -C $bridge pull --ff-only` in place of the clone command. Paste the setup code only into the hidden installer prompt. It installs Pi 1.5.0 privately under `~/.pi-delegate/runtime`, prepares a Python environment, configures the provider and tools automatically, and registers the local stdio MCP server in the user's Codex configuration. Detected interactive clients also receive the user-level tools described below. The installer backs up an existing config.toml before adding a new entry. The connection settings and token are stored in `~/.pi-delegate/client.json`. Keep this file private.
+If the bridge is already cloned, use `git -C $bridge pull --ff-only` in place of the clone command. Paste the setup code only into the hidden installer prompt. It installs the latest stable Pi release privately under `~/.pi-delegate/runtime`, prepares a Python environment, configures the provider and tools automatically, and registers the local stdio MCP server in the user's Codex configuration. Detected interactive clients also receive the user-level tools described below. The installer backs up an existing config.toml before adding a new entry. The connection settings and token are stored in `~/.pi-delegate/client.json`. Keep this file private.
 
 Quit the Codex app completely, reopen the local project and try this prompt.
 
@@ -34,7 +34,7 @@ Quit the Codex app completely, reopen the local project and try this prompt.
 Install the interactive clients you want, skipping any already installed. Reopen PowerShell after installation.
 
 ```powershell
-npm.cmd install -g --ignore-scripts @earendil-works/pi-coding-agent
+npm.cmd install -g --ignore-scripts @earendil-works/pi-coding-agent@latest
 winget install -e --id Anthropic.ClaudeCode
 ```
 
@@ -100,7 +100,7 @@ Model changes affect all users of the shared GPU. The gateway rejects conflictin
 
 ## Updating an existing Windows installation
 
-Finish active jobs, then run these commands in PowerShell from the bridge checkout. Pulling alone leaves the installed copy unchanged.
+Finish active jobs, then run these commands in PowerShell from the bridge checkout. Pulling alone leaves the installed copy unchanged. Each full setup requests Pi from npm's latest tag and upgrades MCP and filelock to the latest compatible stable releases. Neither registration nor checks upgrade packages. The worker stays on its installed version between updates. To update interactive Pi as well, run `npm.cmd install -g --ignore-scripts @earendil-works/pi-coding-agent@latest`.
 
 ```powershell
 git pull --ff-only
@@ -108,7 +108,7 @@ py -3 .\setup_local.py
 py -3 .\setup_local.py --check
 ```
 
-Restart the Codex app completely so it opens a fresh MCP connection. If a tool call ever times out, use `pi_list` and `pi_inspect` to check the existing job before resubmitting it. The worker runs in a separate process.
+Restart all connected clients so they open fresh MCP connections. If a tool call ever times out, use `pi_list` and `pi_inspect` to check the existing job before resubmitting it. The worker runs in a separate process.
 
 ## Maintenance
 

@@ -105,7 +105,7 @@ def install():
     exe = env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     if not exe.exists():
         venv.create(env, with_pip=True)
-    sp.run([str(exe), "-m", "pip", "install", "mcp==1.30.0"], check=True)
+    sp.run([str(exe), "-m", "pip", "install", "--upgrade", "mcp"], check=True)
     (folder / "client.json").write_text(json.dumps(cfg), encoding="utf-8")
     script = folder / "client.py"
     sp.run(

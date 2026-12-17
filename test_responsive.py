@@ -47,7 +47,7 @@ class Responsiveness(unittest.IsolatedAsyncioTestCase):
                         delay = time.monotonic() - start
                         (path / "events").write_text('[0,"report","finished"]\n')
                         result = await poll
-            self.assertFalse(listing.isError)
+            self.assertFalse(listing.model_dump(by_alias=True)["isError"])
             self.assertLess(delay, 2, f"Ping and list blocked for {delay:.2f}s")
-            self.assertFalse(result.isError)
+            self.assertFalse(result.model_dump(by_alias=True)["isError"])
             self.assertIn("finished", result.content[0].text)

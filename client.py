@@ -11,12 +11,15 @@ import tempfile
 from pathlib import Path
 from typing import Literal
 
-from mcp.server.fastmcp import FastMCP
+try:
+    from mcp.server.mcpserver import MCPServer
+except ModuleNotFoundError:  # Existing MCP 1.x environments
+    from mcp.server.fastmcp import FastMCP as MCPServer
 
 HERE = Path(__file__).resolve().parent
 cfg = json.loads((HERE / "client.json").read_text(encoding="utf-8-sig"))
 local = cfg.get("mode") == "local"
-mcp = FastMCP("Pi delegate")
+mcp = MCPServer("Pi delegate")
 
 
 def tool(fn):
