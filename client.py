@@ -1,7 +1,10 @@
 """Codex stdio MCP for local Pi workers or legacy SSH delegation."""
 
+import asyncio
 import base64
+import functools
 import json
+import os
 import subprocess as sp
 import sys
 import tempfile
@@ -16,8 +19,25 @@ local = cfg.get("mode") == "local"
 mcp = FastMCP("Pi delegate")
 
 
+def tool(fn):
+    """Keep the direct Python API synchronous, but never block MCP's event loop."""
+
+    @functools.wraps(fn)
+    async def invoke(*args, **kwargs):
+        return await asyncio.to_thread(fn, *args, **kwargs)
+
+    mcp.tool()(invoke)
+    return fn
+
+
 def git(repo, *args):
-    return sp.check_output(["git", "-C", str(repo), *args], stderr=sp.PIPE)
+    return sp.check_output(
+        ["git", "-C", str(repo), *args],
+        stderr=sp.PIPE,
+        stdin=sp.DEVNULL,
+        timeout=30,
+        env=dict(os.environ, GIT_TERMINAL_PROMPT="0"),
+    )
 
 
 def call(action, archive=b"", project=None, **data):
@@ -63,7 +83,7 @@ def call(action, archive=b"", project=None, **data):
 
 if cfg.get("mode") == "local":
 
-    @mcp.tool()
+    @tool
     def pi_health() -> dict:
         """Check each configured inference route, without changing models or starting a job."""
         from transport import probe
@@ -77,7 +97,7 @@ if cfg.get("mode") == "local":
         return dict(routes=routes)
 
 
-@mcp.tool()
+@tool
 def pi_start(
     project: str, task: str, model: Literal["q5", "iq4", "flash"] = "q5"
 ) -> dict:
@@ -118,7 +138,7 @@ def pi_start(
     )
 
 
-@mcp.tool()
+@tool
 def pi_list(project: str | None = None) -> dict:
     """Pass the absolute current Git directory to list only its jobs. Omit for all saved local jobs."""
     return dict(
@@ -128,7 +148,7 @@ def pi_list(project: str | None = None) -> dict:
     )
 
 
-@mcp.tool()
+@tool
 def pi_inspect(
     job: str, cursor: int = 0, wait: int = 0, project: str | None = None
 ) -> dict:
@@ -136,7 +156,7 @@ def pi_inspect(
     return call("inspect", job=job, project=project, cursor=cursor, wait=wait)
 
 
-@mcp.tool()
+@tool
 def pi_send(
     job: str,
     message: str,
@@ -147,13 +167,13 @@ def pi_send(
     return call(mode, job=job, message=message, project=project)
 
 
-@mcp.tool()
+@tool
 def pi_cancel(job: str, project: str | None = None) -> dict:
     """Ask Pi to abort the active run, preserving the session and work."""
     return call("cancel", job=job, project=project)
 
 
-@mcp.tool()
+@tool
 def pi_patch(job: str, project: str | None = None) -> dict:
     """Download cumulative diff, including new files, for review. Check applicability without changing the repository. Never auto-merge."""
     if local:
@@ -171,7 +191,10 @@ def pi_patch(job: str, project: str | None = None) -> dict:
     ) as f:
         f.write(patch)
     check = sp.run(
-        ["git", "-C", str(repo), "apply", "--check", f.name], capture_output=True
+        ["git", "-C", str(repo), "apply", "--check", f.name],
+        capture_output=True,
+        timeout=30,
+        stdin=sp.DEVNULL,
     )
     return dict(
         file=f.name,

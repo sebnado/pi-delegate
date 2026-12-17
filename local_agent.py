@@ -58,7 +58,15 @@ def state(j):
 
 
 def git(repo, *args, **kwargs):
-    return sp.check_output(["git", "-C", str(repo), *args], stderr=sp.PIPE, **kwargs)
+    env = dict(kwargs.pop("env", os.environ), GIT_TERMINAL_PROMPT="0")
+    return sp.check_output(
+        ["git", "-C", str(repo), *args],
+        stderr=sp.PIPE,
+        stdin=sp.DEVNULL,
+        timeout=60,
+        env=env,
+        **kwargs,
+    )
 
 
 def project_config(cfg, project):

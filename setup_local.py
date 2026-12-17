@@ -48,15 +48,28 @@ def main():
     parser.add_argument(
         "--check",
         action="store_true",
-        help="Check each saved route without changing settings",
+        help="Check the installed MCP client and each saved route",
     )
     args = parser.parse_args()
     os.umask(0o077)
     config = DEST / "client.json"
     old = json.loads(config.read_text(encoding="utf-8-sig")) if config.exists() else {}
+    env = DEST / "venv"
+    exe = env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     if args.check:
         if old.get("mode") != "local":
             raise SystemExit("Run setup first")
+        if not (DEST / "test_responsive.py").is_file():
+            raise SystemExit(
+                "Run setup_local.py again to update the installed MCP client"
+            )
+        print("Checking installed MCP client during a pending job...", flush=True)
+        sp.run(
+            [str(exe), "-m", "unittest", "test_responsive", "-v"],
+            cwd=DEST,
+            check=True,
+            timeout=30,
+        )
         ok = False
         for ep in old["endpoints"]:
             try:
@@ -109,8 +122,6 @@ def main():
         cfg["endpoints"] = args.endpoint
     print("GPU connection:", validate(cfg))
     DEST.mkdir(mode=0o700, exist_ok=True, parents=True)
-    env = DEST / "venv"
-    exe = env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     if not exe.exists():
         venv.create(env, with_pip=True)
     sp.run(
@@ -147,6 +158,7 @@ def main():
         "rpc_loop.py",
         "transport.py",
         "report.ts",
+        "test_responsive.py",
     ]:
         shutil.copyfile(SOURCE / name, DEST / name)
     cfg.update(

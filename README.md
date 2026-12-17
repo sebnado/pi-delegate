@@ -37,7 +37,7 @@ Routes are tried in configured order before each model call. The gateway certifi
 py -3 "$bridge\setup_local.py" --endpoint https://gpu.lan:8090 --endpoint https://gpu.example.ts.net:9443
 ```
 
-Use an actual listening port or a TCP port mapping. TLS-terminating proxies with a different certificate won't match. The first reachable pinned endpoint wins. A dropped in-flight stream may require resuming the job. The bridge does not replay a partially submitted request on another route. Run `--check` to check every route. One working route is sufficient. Use `--pair` to replace credentials. Re-run setup only to update the harness or connection settings. Existing native installations keep their saved pairing and migrate the previous project’s session metadata. Finish active jobs before updating.
+Use an actual listening port or a TCP port mapping. TLS-terminating proxies with a different certificate won't match. The first reachable pinned endpoint wins. A dropped in-flight stream may require resuming the job. The bridge does not replay a partially submitted request on another route. Run `--check` to verify that the installed MCP client answers pings and lists jobs during an active poll, then check every route. This uses a temporary test session and no inference. One working route is sufficient. Use `--pair` to replace credentials. Re-run setup only to update the harness or connection settings. Existing native installations keep their saved pairing and migrate the previous project’s session metadata. Finish active jobs before updating.
 
 ## Workflow
 
@@ -67,6 +67,18 @@ From the checkout, substitute the actual private addresses on your interfaces.
 The launcher runs visibly in the pi-inference tmux session. Start it again after reboot. Stop with Ctrl+C in that session. Reconfigure and restart if an interface address changes. Re-pair or update affected client routes. The credential and certificate files live under ~/.config/pi-delegate. The self-signed certificate lasts two years. To revoke all clients, stop the service, move the token file out of that directory, restart and re-pair. Restrict access to trusted networks. Avoid public port forwarding.
 
 Model changes affect all users of the shared GPU. The gateway rejects conflicting active inference requests. It does not reserve a model between tool calls. Coordinate models to avoid reloads. The last selected profile stays loaded.
+
+## Updating an existing Windows installation
+
+Finish active jobs, then run these commands in PowerShell from the bridge checkout. Pulling alone leaves the installed copy unchanged.
+
+```powershell
+git pull --ff-only
+py -3 .\setup_local.py
+py -3 .\setup_local.py --check
+```
+
+Restart the Codex app completely so it opens a fresh MCP connection. If a tool call ever times out, use `pi_list` and `pi_inspect` to check the existing job before resubmitting it. The worker runs in a separate process.
 
 ## Maintenance
 
