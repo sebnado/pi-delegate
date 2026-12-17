@@ -122,6 +122,7 @@ def validate_worktree(j, meta):
         meta["repo"]
     ):
         raise ValueError("Job worktree does not match its original repository")
+    return common(meta["repo"])
 
 
 def compose_prompt(message, context="", instructions=""):
@@ -498,7 +499,14 @@ def worker(j):
             cfg = read(ROOT / "client.json")
             meta = read(j / "meta")
             mid = meta["model"]
-            validate_worktree(j, meta)
+            git_dir = validate_worktree(j, meta)
+            base_dir = Path(read(ROOT / "harness.json")["root"]).resolve(strict=True)
+            node = base_dir / "node_modules/node-win-x64/bin/node.exe"
+            cli = base_dir / "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
+            ext = base_dir / "harness/index.ts"
+            if not all(p.is_file() for p in (node, cli, ext)):
+                raise RuntimeError("Shared Pi Harness is incomplete, run setup.ps1")
+
             save(j / "state", "running")
             (j / "pid").write_text(str(os.getpid()))
             with proxy(cfg, lambda ep: event(j, "route", ep)) as (base, key):
@@ -528,16 +536,19 @@ def worker(j):
                     PYTHONDONTWRITEBYTECODE="1",
                     PI_CODING_AGENT_DIR=str(j),
                     PI_LOCAL_KEY=key,
-                    PATH=str(Path(cfg["node"]).parent)
+                    PATH=str(node.parent)
                     + os.pathsep
                     + os.environ["PATH"],
                 )
                 if cfg.get("bash"):
                     save(j / "settings.json", dict(shellPath=cfg["bash"]))
+                env["PI_HARNESS_WORKER"] = "1"
+                env["PI_HARNESS_GIT"] = str(git_dir)
+                env["PI_HARNESS_PROJECT"] = str(meta["repo"])
+                env.pop("PI_HARNESS_NETWORK", None)
                 proc = sp.Popen(
                     [
-                        cfg["node"],
-                        cfg["pi"],
+                        str(node), str(cli),
                         "--mode",
                         "rpc",
                         "--offline",
@@ -553,8 +564,7 @@ def worker(j):
                         "delegate/" + mid,
                         "--thinking",
                         "high",
-                        "--tools",
-                        "read,edit,write,bash,report",
+                        "--no-approve", "--no-builtin-tools", "-e", str(ext),
                         "--append-system-prompt",
                         "Work only inside this detached Git worktree. Never modify the parent checkout, access credentials, push, commit, or install packages. Report important progress with report. If you need a decision or are blocked, call report with blocked=true and end your turn. Run relevant tests and summarize results.",
                     ],

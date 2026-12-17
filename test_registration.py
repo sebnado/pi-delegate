@@ -26,6 +26,7 @@ class Registration(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, self.env))
         self.enterContext(patch.object(setup_local, "DEST", self.root))
         self.enterContext(patch("shutil.which", side_effect=lambda name: name))
+        self.enterContext(patch("setup_local.shared_runtime", return_value=(self.root, "node", "shared-cli")))
         self.run_cli = self.enterContext(patch("setup_local.sp.run"))
 
     def test_existing_registration_and_skill(self):
@@ -58,6 +59,7 @@ class Registration(unittest.TestCase):
 
     def test_missing_claude_does_not_block_pi(self):
         def add_pi(*args, **kwargs):
+            self.assertEqual(args[0][:2], ["node", "shared-cli"])
             entry = dict(command=str(self.exe), args=[str(self.root / "client.py")])
             (self.pi / "mcp.json").write_text(json.dumps(dict(mcpServers=dict(pi_delegate=entry))))
 

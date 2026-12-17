@@ -1,4 +1,4 @@
-"""Install the native client, a private Pi runtime and MCP tools for Codex, Pi and Claude Code."""
+"""Install the native client, the shared Pi harness connection and MCP tools for Codex, Pi and Claude Code."""
 
 import argparse
 import base64
@@ -15,7 +15,38 @@ from transport import probe
 
 SOURCE = Path(__file__).resolve().parent
 DEST = Path.home() / ".pi-delegate"
-PI_PACKAGE = "@earendil-works/pi-coding-agent"
+
+
+def shared_runtime(explicit=None):
+    """Resolve the same installation used by the Windows and Git Bash launchers."""
+    marker = DEST / "harness.json"
+    if explicit:
+        root = Path(explicit)
+    elif (SOURCE.parent / "harness/launch.mjs").is_file():
+        root = SOURCE.parent
+    elif marker.is_file():
+        root = Path(json.loads(marker.read_text(encoding="utf-8-sig"))["root"])
+    else:
+        launcher = shutil.which("pi.cmd")
+        if not launcher:
+            raise SystemExit("Install Pi Harness first or specify --harness PATH")
+        root = Path(launcher).parent
+    root = root.resolve()
+    node = root / "node_modules/node-win-x64/bin/node.exe"
+    cli = root / "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
+    if not all(p.is_file() for p in (node, cli, root / "harness/index.ts", root / "harness/launch.mjs")):
+        raise SystemExit(f"Incomplete shared Pi Harness at {root}. Run its setup.ps1 first.")
+    return root, str(node), str(cli)
+
+
+def link_runtime(config, cfg, runtime):
+    root, node, cli = runtime
+    cfg.update(node=node, pi=cli)
+    for target, obj in [(DEST / "harness.json", {"root": str(root)}), (config, cfg)]:
+        tmp = target.with_suffix(".new")
+        tmp.write_text(json.dumps(obj), encoding="utf-8")
+        tmp.replace(target)
+
 
 
 def run(*args):
@@ -63,8 +94,8 @@ def register_one(name, exe, script, home, claude):
         if name == "pi":
             root = Path(os.getenv("PI_CODING_AGENT_DIR", home / ".pi/agent"))
             conf = root / "mcp.json"
-            cli = DEST / "runtime/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
-            command = [shutil.which("node") or "node", str(cli), "mcp", "add",
+            _, shared_node, cli = shared_runtime()
+            command = [shared_node, cli, "mcp", "add",
                        "pi_delegate", "--exposure", "direct"]
         else:
             root = Path(os.getenv("CLAUDE_CONFIG_DIR", home / ".claude"))
@@ -129,6 +160,8 @@ def main():
         "--register-only", action="store_true",
         help="Attach clients to an existing native installation without downloading or pairing",
     )
+    parser.add_argument("--harness", help="Root of the single Windows Pi Harness installation")
+    parser.add_argument("--link-only", action="store_true", help="Relink an installed native bridge without downloading packages")
     args = parser.parse_args()
     if args.register_only and (args.check or args.pair or args.endpoint):
         parser.error("--register-only cannot be combined with --check, --pair or --endpoint")
@@ -137,6 +170,14 @@ def main():
     old = json.loads(config.read_text(encoding="utf-8-sig")) if config.exists() else {}
     env = DEST / "venv"
     exe = env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    runtime = shared_runtime(args.harness)
+    if args.link_only:
+        if old.get("mode") != "local" or not exe.is_file():
+            raise SystemExit("Run setup first")
+        shutil.copyfile(SOURCE / "local_agent.py", DEST / "local_agent.py")
+        link_runtime(config, old, runtime)
+        print("Worker Pi linked to", runtime[0])
+        return
     if args.register_only:
         if old.get("mode") != "local" or not exe.exists() or not (DEST / "client.py").is_file():
             raise SystemExit("Run setup first")
@@ -149,6 +190,8 @@ def main():
             raise SystemExit(
                 "Run setup_local.py again to update the installed MCP client"
             )
+        if (old.get("node"), old.get("pi")) != runtime[1:]:
+            raise SystemExit("Run setup_local.py --link-only to update the shared runtime paths")
         print("Worker Pi", run(old["node"], old["pi"], "--version"), flush=True)
         print("Checking installed MCP client during a pending job...", flush=True)
         sp.run(
@@ -173,15 +216,7 @@ def main():
         )
     if not shutil.which("git"):
         raise SystemExit("Install Git and reopen your terminal")
-    node = shutil.which("node")
-    npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
-    if (
-        not node
-        or not npm
-        or tuple(map(int, run(node, "-p", "process.versions.node").split(".")[:2]))
-        < (22, 19)
-    ):
-        raise SystemExit("Install Node.js 24 LTS with npm and reopen the terminal")
+    _, node, pi = runtime
     bash = None
     if os.name == "nt":
         roots = [
@@ -224,22 +259,6 @@ def main():
         ],
         check=True,
     )
-    runtime = DEST / "runtime"
-    runtime.mkdir(exist_ok=True)
-    sp.run(
-        [
-            npm,
-            "install",
-            "--no-audit",
-            "--no-fund",
-            "--ignore-scripts",
-            "--save-exact=false",
-            PI_PACKAGE + "@latest",
-        ],
-        cwd=runtime,
-        check=True,
-    )
-    pi = runtime / "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
     print("Pi", run(node, str(pi), "--version"))
     for name in [
         "client.py",
@@ -267,9 +286,7 @@ def main():
                     json.dumps(dict(meta, repo=old["repo"])), encoding="utf-8"
                 )
                 pending.replace(path)
-    tmp = DEST / "client.tmp"
-    tmp.write_text(json.dumps(cfg), encoding="utf-8")
-    tmp.replace(config)
+    link_runtime(config, cfg, runtime)
     sp.run(
         [
             str(exe),

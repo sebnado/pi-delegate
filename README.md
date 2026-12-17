@@ -1,10 +1,12 @@
 # Pi Delegate
 
-Codex, standalone Pi or Claude Code delegates a task to Pi running on the same computer as your project. Pi edits a detached local Git worktree, runs your native tools and reports progress to the orchestrator. Only inference requests cross the network. A Linux Strata gateway selects Q5, IQ4 or Flash Next. Windows needs neither SSH nor Docker.
+Codex, standalone Pi or Claude Code delegates a task to Pi running on the same computer as your project. Pi edits a detached local Git worktree, runs your native tools and reports progress to the orchestrator. Model requests go to the GPU gateway. The optional harness reviewer can send limited action summaries to its provider. A Linux Strata gateway selects Q5, IQ4 or Flash Next. Windows needs neither SSH nor Docker.
 
 ## Windows quick start
 
-Use a trusted Git checkout with at least one commit. Install Git for Windows with Git Bash, Python 3.11 or newer with the py launcher, and Node.js 24 LTS with npm. If missing, install the relevant packages and reopen PowerShell.
+For Pi alone, follow the [Pi Harness setup](https://github.com/sebnado/pi-harness) and run `.\setup.ps1 -Delegate -AddToPath`. That command fetches this client and registers it for Pi. No separate bridge checkout is needed. Use the instructions below for a development checkout or to register additional clients.
+
+Use a trusted Git checkout with at least one commit. Install Pi Harness once using its setup.ps1 -AddToPath before running bridge setup. The Windows worker uses that same Pi package. Pass --harness C:\Pi to select a specific harness root. Install Git for Windows with Git Bash, Python 3.11 or newer with the py launcher, and Node.js 24 LTS with npm. If missing, install the relevant packages and reopen PowerShell.
 
 ```powershell
 winget install -e --id Git.Git
@@ -23,7 +25,7 @@ py -3 "$bridge\setup_local.py"
 py -3 "$bridge\setup_local.py" --check
 ```
 
-If the bridge is already cloned, use `git -C $bridge pull --ff-only` in place of the clone command. Paste the setup code only into the hidden installer prompt. It installs the latest stable Pi release privately under `~/.pi-delegate/runtime`, prepares a Python environment, configures the provider and tools automatically, and registers the local stdio MCP server in the user's Codex configuration. Detected interactive clients also receive the user-level tools described below. The installer backs up an existing config.toml before adding a new entry. The connection settings and token are stored in `~/.pi-delegate/client.json`. Keep this file private.
+If the bridge is already cloned, use `git -C $bridge pull --ff-only` in place of the clone command. Paste the setup code only into the hidden installer prompt. It links to the shared Pi Harness, prepares a Python environment, configures the provider and tools automatically, and registers the local stdio MCP server in the user's Codex configuration. Detected interactive clients also receive the user-level tools described below. The installer backs up an existing config.toml before adding a new entry. The connection settings and token are stored in `~/.pi-delegate/client.json`. Keep this file private.
 
 Quit the Codex app completely, reopen the local project and try this prompt.
 
@@ -31,14 +33,13 @@ Quit the Codex app completely, reopen the local project and try this prompt.
 
 ## Standalone Pi and Claude Code
 
-Install the interactive clients you want, skipping any already installed. Reopen PowerShell after installation.
+Use the Pi Harness launcher for Pi. Never install a second global copy. Install Claude Code only if needed and reopen PowerShell.
 
 ```powershell
-npm.cmd install -g --ignore-scripts @earendil-works/pi-coding-agent@latest
 winget install -e --id Anthropic.ClaudeCode
 ```
 
-For an existing native setup with the latest bridge installed, attach clients without downloading the worker runtime again or entering a pairing code.
+For an existing native setup with the latest bridge installed, attach clients without changing the shared Pi runtime or entering a pairing code.
 
 ```powershell
 Set-Location "$HOME\pi-delegate"
@@ -50,7 +51,7 @@ claude mcp get pi_delegate
 
 Use the full setup without `--register-only` to install or update the bridge itself. By default setup registers Codex and any Pi or Claude Code CLI detected on PATH. Use `--clients` to limit registration. Omitting a client leaves its existing configuration alone. This targets Claude Code, not the separate Claude Desktop configuration.
 
-Restart clients. From a trusted project run `pi.cmd`, use `/login openrouter` and `/model` to select a tool-capable model such as DeepSeek. Or start `claude` and sign in. Cloud providers can receive the prompts, worker output and code you share. Keep API keys out of prompts. The local worker runtime stays separate and has MCP disabled.
+Restart clients. From a trusted project run `pi.cmd`, use `/login openrouter` and `/model` to select a tool-capable model such as DeepSeek. Or start `claude` and sign in. Cloud providers can receive the prompts, worker output and code you share. Keep API keys out of prompts. Workers have separate job state and use the shared runtime with MCP disabled.
 
 The installer adds a user skill for Pi and Claude Code. For Pi it also installs the `pi-delegate-notify` extension in `~/.pi/agent/extensions`, which wakes an idle Pi session when a tracked worker reaches `done`, `failed`, `cancelled`, `interrupted` or `needs_input`. Try either command in the respective client.
 
@@ -82,7 +83,7 @@ Use an actual listening port or a TCP port mapping. TLS-terminating proxies with
 - `pi_patch` exports a cumulative patch from the original commit and checks it against your main checkout. It uses a separate Git index. Review the full file including new files and run tests before integrating. No automatic merge. Patches above 16 MiB require direct worktree review.
 - Jobs, transcripts and worktrees persist in `~/.pi-delegate/jobs`. A detached worker can continue while the PC is awake. After shutdown, inspect and resume interrupted jobs. Remove finished worktrees with `git worktree remove` only once changes are safe.
 
-**Trust boundary.** Local Pi runs native read, edit, write and shell tools with your user permissions. Worktrees separate edits but offer no OS sandbox or per-command Codex approval. Delegate only trusted tasks and repositories. Local code can access resources available to your account. Keep sensitive material out of model context. Review worker messages as untrusted input.
+**Trust boundary.** Windows worker tools run in MXC with workspace access and shell networking disabled. These restrictions apply even when the parent starts with `pi --trusted` or `pi --network`. Trusted host services include the bridge, Git, model connections and the configured approval reviewer. Use trusted projects and keep secrets out of prompts.
 
 ## Linux gateway
 
@@ -103,7 +104,7 @@ Model changes affect all users of the shared GPU. The gateway rejects conflictin
 
 ## Updating an existing Windows installation
 
-Finish active jobs, then run these commands in PowerShell from the bridge checkout. Pulling alone leaves the installed copy unchanged. Each full setup requests Pi from npm's latest tag and upgrades MCP and filelock to the latest compatible stable releases. Neither registration nor checks upgrade packages. The worker stays on its installed version between updates. To update interactive Pi as well, run `npm.cmd install -g --ignore-scripts @earendil-works/pi-coding-agent@latest`.
+Finish active jobs before updating. Full setup updates the Python client and dependencies and uses the shared Pi installation. To repoint an existing paired client, use `py -3 .\setup_local.py --link-only --harness C:\Pi`. To change the Pi version, run `pi update` through the harness launcher. Avoid global npm installs.
 
 ```powershell
 git pull --ff-only
